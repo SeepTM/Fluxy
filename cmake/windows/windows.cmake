@@ -11,7 +11,8 @@ include(cmake/windows/generate_product_version.cmake)
 generate_product_version(
         QV2RAY_RC
         ICON "${CMAKE_SOURCE_DIR}/res/fluxy.ico"
-        NAME "nekobox"
+        NAME "Fluxy"
+        ORIGINAL_FILENAME "Fluxy.exe"
         BUNDLE "Fluxy"
         COMPANY_NAME "NekoBox contributors"
         COMPANY_COPYRIGHT "nekobox"

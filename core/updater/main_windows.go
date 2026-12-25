@@ -38,7 +38,7 @@ func main() {
 	chocolatey_source := flag.String("chocolatey_source", "", "install with chocolatey from source")
 	winget_install := flag.Bool("winget_install", false, "install with winget")
 	verbose := flag.Bool("verbose", false, "verbose mode")
-	name := flag.String("name", "nekobox", "software name")
+	name := flag.String("name", "Fluxy", "software name")
 
 	//	nsis_installer_mode := flag.Bool("kill_processes", false, "Kill Processes from directory")
 	//	install_vcredist := flag.Bool("install_vcredist", false, "Install VcRedist")
@@ -69,7 +69,7 @@ func main() {
 	}
 	// 2. start
 	os.Chdir(wd)
-	exec.Command("./nekobox.exe", args[2:]...).Start()
+	exec.Command("./Fluxy.exe", args[2:]...).Start()
 }
 
 func LaunchInstaller(updatePackagePath string, installPath string, version string, chocolatey_source string, winget_install bool, verbose bool, name string) error {

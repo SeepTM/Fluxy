@@ -37,7 +37,9 @@ inline void toast(QWidget*w,QString text){
  if(auto *prev=w->findChild<QLabel*>("fluxToast")){prev->hide();prev->setObjectName("");prev->deleteLater();}
  auto *note=new QLabel(w);note->setObjectName("fluxToast");note->setAttribute(Qt::WA_TransparentForMouseEvents);note->setTextFormat(Qt::PlainText);
  note->setStyleSheet("background:#16322f;color:#e3fff6;border:1px solid #47b999;border-radius:10px;padding:10px;");
- note->setWordWrap(true);note->setFixedWidth(qMin(370,w->width()-30));note->setText(text.section('\n',0,0).left(160));note->adjustSize();QPoint pos(w->width()-note->width()-18,39);note->move(pos);note->show();note->raise();
+ bool error=text.contains("ошиб",Qt::CaseInsensitive)||text.contains("не удалось",Qt::CaseInsensitive);
+ if(error)note->setStyleSheet("background:#42282e;color:#ffe4e4;border:1px solid #d87c86;border-radius:12px;padding:12px;");
+ note->setWordWrap(true);note->setFixedWidth(qMin(370,w->width()-30));note->setText((error?"⚠  ":text.startsWith("Подключено")?"✓  ":"ⓘ  ")+text.section('\n',0,0).left(160));note->adjustSize();QPoint pos(w->width()-note->width()-18,39);note->move(pos);note->show();note->raise();
  if(animate(note))tween(note,pos+QPoint(0,8),pos,[note](QVariant p){note->move(p.toPoint());});
  QTimer::singleShot(3400,note,&QObject::deleteLater);
 }

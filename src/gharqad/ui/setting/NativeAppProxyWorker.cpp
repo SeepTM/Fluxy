@@ -7,8 +7,11 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <nekobox/global/LaunchOptions.hpp>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <tlhelp32.h>
+#include <nekobox/ui/FluxRoutes.hpp>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -109,6 +112,43 @@ QString imagePath(DWORD pid) {
     return ok ? cleanCanonical(QString::fromWCharArray(b.data(),n)) : QString();
 }
 struct Selection {
+    FluxRoutes::Plan plan;
+    mutable QMap<DWORD,DWORD> parents;
+    mutable ULONGLONG refreshed=0;
+    static quint64 birth(DWORD pid){
+        HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+        if(!h)return 0;
+        FILETIME a{},b{},c{},d{};bool ok=GetProcessTimes(h,&a,&b,&c,&d);CloseHandle(h);
+        return ok?(quint64(a.dwHighDateTime)<<32)|a.dwLowDateTime:0;
+    }
+    QString match(const QString &path)const{
+        if(!pathIsSelected(path))return {};
+        if(exe.contains(path))return path;
+        QString best;for(auto &d:dirs)if(d.size()>best.size()&&isBelow(path,d))best=d;
+        return best;
+    }
+    QString ruleFor(DWORD pid,const QString &path)const{
+        auto direct=match(path);
+        if(!direct.isEmpty()||!plan.children||path.isEmpty()||isBelow(path,ownDir)||isBelow(path,windowsDir))return direct;
+        auto now=GetTickCount64();
+        if(now-refreshed>600||!refreshed||!parents.contains(pid)){
+            parents.clear();refreshed=now;
+            auto snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+            if(snapshot==INVALID_HANDLE_VALUE)return {};
+            PROCESSENTRY32W e{};e.dwSize=sizeof(e);
+            if(Process32FirstW(snapshot,&e))do{parents[e.th32ProcessID]=e.th32ParentProcessID;}while(Process32NextW(snapshot,&e));
+            CloseHandle(snapshot);
+        }
+        auto created=birth(pid);
+        for(int i=0;i<16&&created;++i){
+            auto ancestor=parents.value(pid);
+            if(ancestor<=4||ancestor==pid||ancestor==parent||ancestor==GetCurrentProcessId())break;
+            auto time=birth(ancestor);if(!time||time>created)break;
+            auto rule=match(imagePath(ancestor));if(!rule.isEmpty())return rule;
+            pid=ancestor;created=time;
+        }
+        return {};
+    }
     QStringList exe, dirs;
     QString ownExe, ownDir, windowsDir;
     DWORD parent=0;
@@ -126,10 +166,11 @@ struct Selection {
         for(const auto &d:dirs) if(isBelow(p,d)) return true;
         return false;
     }
-    QString selectedPath(DWORD pid) const {
+    QString selectedPath(DWORD pid,uint16_t &port) const {
         if(pid<=4 || pid==parent || pid==GetCurrentProcessId()) return {};
         auto path=imagePath(pid);
-        return pathIsSelected(path)?path:QString();
+        auto rule=ruleFor(pid,path);if(rule.isEmpty())return {};
+        port=plan.port(rule);return path;
     }
     bool load(const QString &path, QString &error) {
         ownExe=cleanCanonical(QCoreApplication::applicationFilePath());
@@ -356,7 +397,7 @@ DWORD udpOwner(const Tuple &t) {
     return pid==0xffffffff?0:pid;
 }
 // Never connect selected traffic to an unrelated listener on the reserved port.
-bool correctSocksOwner(const Selection &selection) {
+bool correctSocksOwner(const Selection &selection,uint16_t port=SocksPort) {
     ULONG size=0;
     DWORD r=GetExtendedTcpTable(nullptr,&size,FALSE,AF_INET,TCP_TABLE_OWNER_PID_LISTENER,0);
     if(r!=ERROR_INSUFFICIENT_BUFFER || size>16*1024*1024)return false;
@@ -372,7 +413,7 @@ bool correctSocksOwner(const Selection &selection) {
     bool found=false;
     for(DWORD i=0;i<tab->dwNumEntries;++i){
         const auto &x=tab->table[i];
-        if(ntohs(static_cast<u_short>(x.dwLocalPort))!=SocksPort)continue;
+        if(ntohs(static_cast<u_short>(x.dwLocalPort))!=port)continue;
         if(x.dwLocalAddr!=0 && x.dwLocalAddr!=htonl(INADDR_LOOPBACK))continue;
         if(imagePath(x.dwOwningPid)!=selection.ownDir+"/nekobox_core.exe")return false;
         found=true;
@@ -435,6 +476,7 @@ struct Divert {
 };
 struct FluxBytes {std::atomic<qint64> up{0},down{0};};
 struct Flow {
+    uint16_t port=SocksPort;
     std::shared_ptr<FluxBytes> bytes;
     Tuple tuple;
     uint16_t translated=0;
@@ -444,6 +486,7 @@ struct Flow {
     std::atomic<bool> done{false};
 };
 struct UdpFlow {
+    uint16_t port=SocksPort;
     std::shared_ptr<FluxBytes> bytes;
     Tuple tuple;
     DWORD pid=0;
@@ -494,7 +537,7 @@ class Engine {
     Divert api;
     Listener v4,v6;
     HANDLE handle=INVALID_HANDLE_VALUE;
-    std::atomic<bool> stopping{false},broken{false};
+    std::atomic<bool> stopping{false},broken{false},guarded{false};
     std::atomic<DWORD> error{0};
     std::thread network;
     std::mutex mapMutex,relayMutex;
@@ -512,6 +555,7 @@ class Engine {
         // Prepare listeners before packet interception.
         v4=makeListener(false);
         v6=makeListener(true);
+        if(!v6.sock&&!selection.plan.ports.isEmpty()){reason=QStringLiteral("Для отдельных серверов нужен перехват IPv6.");return false;}
         if(!v4.sock){reason=QStringLiteral("Could not start the IPv4 reflection listener.");return false;}
         if(!api.load(dir)){reason=QStringLiteral("WinDivert.dll could not be loaded (%1).").arg(GetLastError());return false;}
         // Inbound packets to our own private reflection sockets must never be
@@ -610,14 +654,14 @@ class Engine {
         }
         if(!syn || stopping || isNonGlobalRoute(t.local)||isNonGlobalRoute(t.remote))return {};
         DWORD pid=tcpOwner(t);
-        const auto program=selection.selectedPath(pid);
+        uint16_t port=0;const auto program=selection.selectedPath(pid,port);
         const bool selected=!program.isEmpty();
         std::lock_guard lk(mapMutex);
         if(!selected){
             if(direct.size()<MaxDirect)direct[t]={seq,Clock::now()};
             return {};
         }
-        if(stopping || flows.size()>=MaxFlows){drop=true;return {};}
+        if(guarded || stopping || flows.size()>=MaxFlows){drop=true;return {};}
         uint16_t p=0;
         for(unsigned i=0;i<40000;++i){
             uint16_t c=nextPort++;
@@ -626,6 +670,7 @@ class Engine {
         }
         if(!p){drop=true;return {};}
         auto f=std::make_shared<Flow>();
+        f->port=port;
         f->bytes=counter(program);
         f->tuple=t;f->translated=p;f->seq=seq;
         flows.emplace(t,f);translated.emplace(p,f);
@@ -666,12 +711,13 @@ class Engine {
     }
     void relay(Socket client,const std::shared_ptr<Flow> &f){
         if(!configureSocket(client.s))return;
-        Socket remote=connectLocal(SocksPort);
+        if(!correctSocksOwner(selection,f->port))return;
+        Socket remote=connectLocal(f->port);
         if(!remote || !socksConnect(remote.s,f->tuple))return;
         // Relay only between redirected connection and local NekoBox SOCKS listener.
         std::array<char,32768> buf;
         bool a=true,b=true;
-        while(!stopping && (a||b)){
+        while(!guarded && !stopping && (a||b)){
             fd_set rd;FD_ZERO(&rd);
             if(a) FD_SET(client.s,&rd);
             if(b) FD_SET(remote.s,&rd);
@@ -710,9 +756,11 @@ class Engine {
         // An existing mapping is revalidated against port ownership before *every*
         // original datagram. This avoids misrouting a newly bound local port.
         DWORD pid=udpOwner(t);
-        const auto program=selection.selectedPath(pid);
+        uint16_t port=0;const auto program=selection.selectedPath(pid,port);
         bool selected=!program.isEmpty();
-        if(existing && !existing->done && pid==existing->pid && selected)return existing;
+        if(guarded&&selected){drop=true;return {};}
+        if(existing && !existing->done && pid==existing->pid && selected&&port==existing->port)return existing;
+        if(existing&&!selected&&(!pid||pid==existing->pid)){drop=true;return {};}
         if(existing){
             existing->cancel=true;
             if(!existing->done){
@@ -731,6 +779,7 @@ class Engine {
         std::lock_guard lk(mapMutex);
         if(stopping || udpFlows.size()>=MaxUdpFlows || udpReverse.size()>=2*MaxUdpFlows){drop=true;return {};}
         auto f=std::make_shared<UdpFlow>();
+        f->port=port;
         f->tuple=t;f->pid=pid;
         f->bytes=counter(program);
         f->listener=makeUdpListener(t.local,f->listenPort);
@@ -759,11 +808,11 @@ class Engine {
     void udpRelay(const std::shared_ptr<UdpFlow> &f){
         nativeapp::UdpRelay relay;
         const auto &t=f->tuple;
-        if(!relay.open(SocksPort,t.remote.v6,t.remote.bytes,t.remotePort))return;
+        if(!correctSocksOwner(selection,f->port)||!relay.open(f->port,t.remote.v6,t.remote.bytes,t.remotePort))return;
         auto activity=Clock::now();
         std::array<char,65536> buf{};
         int plen=0;auto peer=toSocketAddress(t.remote,f->translated,plen);
-        while(!stopping && !f->cancel && Clock::now()-activity<60s){
+        while(!guarded && !stopping && !f->cancel && Clock::now()-activity<60s){
             // Drain the local datagrams without delaying upstream replies.
             for(unsigned i=0;i<32;++i){
                 fd_set rd;FD_ZERO(&rd);FD_SET(f->listener.s,&rd);timeval tv{0,0};
@@ -903,6 +952,9 @@ struct SocksHealth {
 int selfTest(const QString &dir){
     int checks=0,passed=0;
     auto check=[&](bool v){++checks;if(v)++passed;};
+    check(!LaunchOptions::useAppData({"Fluxy.exe"},true));
+    check(!LaunchOptions::useAppData({"Fluxy.exe","-portable"},true));
+    check(LaunchOptions::useAppData({"Fluxy.exe","-appdata"},true));
     Selection s;
     s.ownExe="c:/apps/nekobox/nekobox.exe";s.ownDir="c:/apps/nekobox";s.windowsDir="c:/windows";
     s.exe={"c:/apps/telegram/telegram.exe"};s.dirs={"c:/games/app"};
@@ -934,6 +986,12 @@ int selfTest(const QString &dir){
     check(meter.snapshot()["A"].toArray()[0].toInteger()==127);
     check(meter.snapshot()["B"].toArray()[1].toInteger()==8);
     check(meter.snapshot()["A"].toArray()[1].toInteger()==0);
+    FluxRoutes::Plan routes;routes.ids={{"c:/a.exe",8},{"c:/b.exe",9},{"c:/c.exe",8},{"c:/d.exe",-1}};routes.index();
+    FluxRoutes::Plan parsed;check(parsed.load(routes.data()));
+    check(parsed.port("C:/A.exe")==parsed.port("c:/c.exe")&&parsed.port("c:/d.exe")==20868);
+    check(parsed.port("c:/a.exe")!=parsed.port("c:/b.exe"));
+    check(parsed.inbound(8)["listen_port"].toInt()==parsed.port("c:/a.exe")&&parsed.rule(8,"test")["inbound"].toArray().at(0)==parsed.inbound(8)["tag"]);
+    check(!parsed.load("{}"));check(s.match("c:/games/app/bin/client.exe")=="c:/games/app");
     bool ok=checks==passed;
     writeJson(dir+"/AppProxySelfTest.json",{{"status",ok?"pass":"fail"},{"passed",passed},{"checks",checks},
       {"detail","Offline selection, serialization, tuple, SOCKS health and per-program counter tests; driver not loaded."}});
@@ -946,7 +1004,7 @@ int nativeAppProxyWorkerMain(int argc,char **argv){
     QStringList args=app.arguments();
     QString dir=QCoreApplication::applicationDirPath();
     if(args.size()==2 && args[1]=="--app-proxy-selftest")return selfTest(dir);
-    if(args.size()!=4 || args[1]!="--app-proxy-worker")return 2;
+    if(args.size()!=5 || args[1]!="--app-proxy-worker")return 2;
     bool ok=false;DWORD parent=args[2].toULong(&ok);
     QString token=args[3];
     if(!ok||parent<=4||parent==GetCurrentProcessId()||QUuid(token).isNull())return 2;
@@ -972,10 +1030,23 @@ int nativeAppProxyWorkerMain(int argc,char **argv){
     int result=0;
     {
         Engine engine;engine.selection.parent=parent;QString reason;
-        if(!engine.selection.load(dir+"/AppProxySelection.json",reason)){
+        QFile routes(dir+"/FluxySession.json");
+        auto validate=[&]{
+            if(!routes.open(QIODevice::ReadOnly)||routes.size()>1024*1024)return false;
+            auto bytes=routes.readAll();routes.close();
+            if(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()!=args[4].toLatin1()||!engine.selection.plan.load(bytes))return false;
+            auto paths=engine.selection.exe+engine.selection.dirs;paths.sort();
+            return paths==engine.selection.plan.ids.keys();
+        };
+        if(!engine.selection.load(dir+"/AppProxySelection.json",reason)||!validate()){
+            if(reason.isEmpty())reason="Fluxy: список программ или маршруты изменились.";
             status.write("error",reason);result=1;
         }else{
             bool ownerReady=correctSocksOwner(engine.selection);
+            for(auto port:engine.selection.plan.ports){
+                if(!correctSocksOwner(engine.selection,port)){ownerReady=false;break;}
+                auto socket=connectLocal(port);if(!socket||!socksGreeting(socket.s)){ownerReady=false;break;}
+            }
             Socket probe=ownerReady?connectLocal(SocksPort):Socket();
             bool socksReady=probe && socksGreeting(probe.s);
             probe.reset();
@@ -999,14 +1070,29 @@ int nativeAppProxyWorkerMain(int argc,char **argv){
                     };
                     QString failure;
                     SocksHealth health;
+                    const bool strict=!engine.selection.plan.ports.isEmpty();
+                    auto hold=[&]{
+                        engine.guarded=true;status.write("guarded","Fluxy: соединения приложений приостановлены.");
+                    };
                     while(!status.stopRequested() && WaitForSingleObject(parentHandle,250)==WAIT_TIMEOUT && !engine.broken){
+                        if(engine.guarded)continue;
+                        if(strict){
+                            QFile signal(dir+"/FluxyHold.signal");
+                            if(signal.open(QIODevice::ReadOnly)&&signal.read(64)==token.toUtf8()){hold();continue;}
+                        }
                         if(Clock::now()>=nextProbe){
                             publish();
+                            if(strict){
+                                for(auto port:engine.selection.plan.ports)if(!correctSocksOwner(engine.selection,port)){hold();break;}
+                                if(engine.guarded)continue;
+                            }
                             if(!correctSocksOwner(engine.selection)){
+                                if(strict){hold();continue;}
                                 failure=QStringLiteral("Не подтверждён владелец порта SOCKS5. Перехват остановлен.");break;
                             }
                             Socket live=connectLocal(SocksPort);
                             if(!health.keepRunning(live && socksGreeting(live.s))){
+                                if(strict){hold();continue;}
                                 failure=QStringLiteral("SOCKS5 не ответил на три проверки подряд. Перехват остановлен.");break;
                             }
                             nextProbe=Clock::now()+(health.misses ? 500ms : 2000ms);

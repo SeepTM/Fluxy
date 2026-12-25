@@ -4,7 +4,7 @@ import struct
 from pathlib import Path
 import zipfile
 
-archives = list(Path("deployment").glob("*windows64.zip"))
+archives = list(Path("deployment").glob("*windows64.zip")) + list(Path("deployment").glob("Fluxy-*-Windows-x64.zip"))
 if len(archives) != 1:
     raise SystemExit(f"Expected one Windows x64 ZIP, found {archives}")
 archive = archives[0]
@@ -13,27 +13,31 @@ with zipfile.ZipFile(archive) as package:
     if damaged:
         raise SystemExit(f"ZIP CRC check failed: {damaged}")
     names = set(package.namelist())
+    if any(n.lower().endswith((".cmd", ".bat", ".lnk")) for n in names):
+        raise SystemExit("Portable builds must launch Fluxy.exe directly")
+    root = "Fluxy/" if "Fluxy/Fluxy.exe" in names else "nekobox/"
+    names = {n[len(root):] for n in names if n.startswith(root)}
     required = {
-        "nekobox/nekobox.exe", "nekobox/nekobox_core.exe", "nekobox/xray.exe",
-        "nekobox/Qt6Core.dll", "nekobox/Qt6Gui.dll", "nekobox/Qt6Widgets.dll",
-        "nekobox/platforms/qwindows.dll", "nekobox/libcronet.dll",
-        "nekobox/srslist.json", "nekobox/public/languages.txt",
-        "nekobox/msvcp140.dll", "nekobox/vcruntime140.dll",
-        "nekobox/NekoBox-Portable.cmd",
+        "Fluxy.exe", "nekobox_core.exe", "xray.exe",
+        "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll",
+        "platforms/qwindows.dll", "libcronet.dll",
+        "srslist.json", "public/languages.txt", "WinDivert.dll", "WinDivert64.sys",
     }
+    if "libstdc++-6.dll" not in names:
+        required.update({"msvcp140.dll", "vcruntime140.dll"})
     missing = required - names
     if missing:
         raise SystemExit(f"Portable archive is missing: {sorted(missing)}")
     for name in required:
-        if package.getinfo(name).file_size == 0:
+        if package.getinfo(root + name).file_size == 0:
             raise SystemExit(f"Empty required file: {name}")
     for name in names:
         if name.lower().endswith((".exe", ".dll")):
-            with package.open(name) as binary:
+            with package.open(root + name) as binary:
                 if binary.read(2) != b"MZ":
                     raise SystemExit(f"Invalid executable header: {name}")
-    for name in ("nekobox/nekobox.exe", "nekobox/nekobox_core.exe", "nekobox/xray.exe"):
-        with package.open(name) as binary:
+    for name in ("Fluxy.exe", "nekobox_core.exe", "xray.exe"):
+        with package.open(root + name) as binary:
             binary.seek(0x3C)
             pe_offset = struct.unpack("<I", binary.read(4))[0]
             binary.seek(pe_offset)

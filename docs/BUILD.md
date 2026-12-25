@@ -5,7 +5,7 @@
 ## Клиент
 
 ```powershell
-git clone --recurse-submodules https://github.com/SeepTM/Fluxy.git
+git clone --branch release/5.11.28.8 --recurse-submodules https://github.com/SeepTM/Fluxy.git
 Set-Location Fluxy
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_GO_PARTS=OFF -DSKIP_UPDATER=ON -DSKIP_LEVELDB=OFF -DMIGRATE_LMDB=OFF -DUSE_HOTKEYS=ON
 cmake --build build --target nekobox --parallel 4
@@ -30,7 +30,7 @@ Pop-Location
 ## Проверки
 
 ```powershell
-$p = Start-Process .\build\nekobox.exe -ArgumentList '--app-proxy-selftest' -PassThru -Wait
+$p = Start-Process .\build\Fluxy.exe -ArgumentList '--app-proxy-selftest' -PassThru -Wait
 if ($p.ExitCode -ne 0) { throw 'Ошибка автономного теста' }
 Get-Content .\build\AppProxySelfTest.json
 ```

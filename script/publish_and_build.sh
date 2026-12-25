@@ -100,7 +100,7 @@ echo -e "   - build_windows_x64: true, other Windows variants optional"
 echo -e "   - Wait for the green checkmark (~30-60 mins)"
 echo -e ""
 echo -e "4) Download the artifact 'nekobox-...-windows-2022-x64...'"
-echo -e "   Inside the ZIP/portable archive is nekobox.exe with your changes."
+echo -e "   Start Fluxy.exe from the extracted portable archive."
 echo -e "" 
 
 ### Cross-platform URL opener (works on macOS, Linux, and WSL/Git Bash)

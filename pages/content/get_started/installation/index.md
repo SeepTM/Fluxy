@@ -11,7 +11,7 @@ NekoBox supports multiple platforms. Choose the appropriate installation method 
 
 ## Download the binary
 
-Go to [GitHub Releases](https://github.com/qr243vbi/NekoBox/releases/latest) and download the file for your platform.
+Go to [GitHub Releases](https://github.com/SeepTM/Fluxy/releases/latest) and download the file for your platform.
 
 ### Version matrix
 
@@ -36,11 +36,11 @@ Linux   | arm32 | GLIBC 2.34 | linux-armhf.AppImage
 
 #### Portable (ZIP)
 
-Extract the ZIP file and run `nekobox.exe`.
+Extract the ZIP file and run `Fluxy.exe`.
 
 #### Installer (.exe)
 
-Run `NekoBox-x.x.x-windows64-installer.exe`.
+Fluxy for Windows is distributed as a portable ZIP.
 
 ### Linux
 
@@ -76,7 +76,7 @@ Arch Linux | [aur-git](https://aur.archlinux.org/packages/nekobox)
 
 ## Updating
 
-NekoBox has a built-in update function. You can also download new releases manually from the [Releases page](https://github.com/qr243vbi/NekoBox/releases).
+Fluxy can check for updates. You can also download new releases manually from the [Releases page](https://github.com/SeepTM/Fluxy/releases).
 
 ## Troubleshooting
 

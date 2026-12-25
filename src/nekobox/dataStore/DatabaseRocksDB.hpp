@@ -48,6 +48,7 @@ class FileDatabaseManager : public DatabaseManager {
 public:
   FileDatabaseManager();
   ~FileDatabaseManager();
+  bool snapshotTo(const QString &destination);
   virtual bool Save(JsonStore *) override;
   virtual bool Load(JsonStore *) override;
   virtual bool Drop(char, int) override;

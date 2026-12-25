@@ -35,8 +35,8 @@ existing traffic-counter test for sing-box's scoped lifecycle API.
 
 These Windows usability changes are separate from the upstream bug-fix branches:
 
-- `nekobox.exe` uses `%LOCALAPPDATA%\nekobox\settings` by default.
-- `NekoBox-Portable.cmd` / `nekobox.exe -portable` uses adjacent `settings`.
+- `Fluxy.exe` uses the adjacent `settings` directory by default.
+- `Fluxy.exe -appdata` explicitly requests an external profile.
 - `-appdata <directory>` selects a custom settings base directory.
 - The existing option to hide core connections also covers Xray and routine
   internal log entries. Warnings and errors remain visible. Debug bypasses the

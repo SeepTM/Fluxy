@@ -294,6 +294,14 @@ int main(int argc, char **argv) {
   Configs::dataStore->argv = QApplication::arguments();
 #ifdef Q_OS_WIN
   Configs::dataStore->flag_use_appdata = LaunchOptions::useAppData(Configs::dataStore->argv, true);
+  if (argc == 2 && Configs::dataStore->argv.at(1) == "--portable-selftest") {
+    const QDir root(root_directory);
+    return !Configs::dataStore->flag_use_appdata &&
+           root.canonicalPath().compare(QDir(QCoreApplication::applicationDirPath()).canonicalPath(),Qt::CaseInsensitive)==0 &&
+           root.exists("Fluxy.exe") && root.exists("nekobox_core.exe") &&
+           root.exists("platforms/qwindows.dll") && root.exists("WinDivert64.sys") &&
+           root.exists("WinDivert.dll") && root.exists("xray.exe") ? 0 : 1;
+  }
 #endif
   if (Configs::dataStore->argv.contains("-many"))
     Configs::dataStore->flag_many = true;
@@ -385,7 +393,11 @@ int main(int argc, char **argv) {
   }
   if (!dir_success) {
   loop_back_2:
-    if (use_application_dir) {
+    if (use_application_dir
+#ifdef Q_OS_WIN
+        && Configs::dataStore->flag_use_appdata
+#endif
+    ) {
       Configs::dataStore->flag_use_appdata = true;
       goto loop_back_1;
     }

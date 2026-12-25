@@ -56,7 +56,7 @@ int main() {
         check(bypass->process_path == QStringList{path}, "non-Windows path changed");
 #endif
     }
-    check(LaunchOptions::useAppData({}, true), "Windows default must use AppData");
+    check(!LaunchOptions::useAppData({}, true), "Fluxy must default to portable storage");
     check(!LaunchOptions::useAppData({"-portable"}, true), "portable override ignored");
     check(LaunchOptions::useAppData({"-portable", "-appdata", "D:/custom"}, true),
           "explicit custom AppData must take precedence");

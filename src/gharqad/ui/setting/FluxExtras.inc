@@ -1,0 +1,337 @@
+#include <nekobox/ui/FluxServices.hpp>
+#include <nekobox/dataStore/DatabaseRocksDB.hpp>
+#include <QDesktopServices>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkProxy>
+#include <QHostInfo>
+#include <QDirIterator>
+#include <QFileIconProvider>
+#include <QPlainTextEdit>
+#include <QPointer>
+namespace {
+void serverChoices(QComboBox *box,bool full=false){
+ box->setMinimumContentsLength(18);box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+ for(auto &[gid,group]:Configs::profileManager->groups){
+  if(!group||group->archive)continue;
+  for(int id:group->profiles){
+   auto p=Configs::profileManager->GetProfile(id);if(!p||p->chain_link||(!full&&p->IsFullConfig()))continue;
+   box->addItem(QString("%1 • %2  №%3").arg(group->name,p->DisplayName()).arg(id),id);
+  }
+ }
+}
+QLabel *explain(QVBoxLayout *v,QString text){
+ auto*l=new QLabel(text);l->setTextFormat(Qt::PlainText);l->setWordWrap(true);l->setTextInteractionFlags(Qt::TextSelectableByMouse);v->addWidget(l);return l;
+}
+QPushButton *actionButton(QBoxLayout *v,QString text){
+ auto*b=new QPushButton(text);v->addWidget(b);return b;
+}
+}
+void AppProxyPanel::startExtras(bool first){
+ if(fluxPrefs().value("flux/desktopPet").toBool())desktopPet();
+ auto check=[this]{auto s=fluxPrefs();if(s.value("flux/check").toBool()&&s.value("flux/lastCheck").toDate()!=QDate::currentDate())checkFluxy(false);};
+ auto*t=new QTimer(this);connect(t,&QTimer::timeout,this,check);t->start(3600000);
+ QTimer::singleShot(8000,this,check);
+ if(first&&!hasSelection()&&!fluxPrefs().value("flux/welcome").toBool())
+  QTimer::singleShot(800,this,[this]{for(auto &[id,g]:Configs::profileManager->groups)if(g&&!g->profiles.empty())return;if(window->isVisible())welcome();});
+}
+void AppProxyPanel::petStudio(){
+ auto s=fluxPrefs();auto *source=window->findChild<QComboBox*>("fluxPet");if(!source)return;
+ Fluxy::petDialog(window,source,s,[this]{
+  if(auto*cat=dynamic_cast<StudioWindow::SidebarCat*>(window->findChild<QWidget*>("showySidebarCat")))cat->syncMotion();
+  if(auto*art=findChild<QLabel*>("fluxEmptyArt"))art->setVisible(Fluxy::petOn()&&!list->count());
+  desktopPet();
+ });
+}
+void AppProxyPanel::desktopPet(){
+ auto*w=window->findChild<QWidget*>("fluxDesktop");
+ if(!Fluxy::petOn()||!fluxPrefs().value("flux/desktopPet").toBool()){if(w)w->close();return;}
+ if(!w){
+  w=new Fluxy::FloatWindow(window);w->setObjectName("fluxDesktop");auto*v=new QVBoxLayout(w);v->setContentsMargins(0,0,0,0);
+  auto*pet=new Fluxy::PetView;pet->setFixedSize(152,158);pet->setAttribute(Qt::WA_TransparentForMouseEvents);v->addWidget(pet);
+  w->move(window->screen()->availableGeometry().bottomRight()-QPoint(186,190));
+  w->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(w,&QWidget::customContextMenuRequested,w,[w]{fluxPrefs().setValue("flux/desktopPet",false);w->close();});
+ }
+ w->setToolTip(Fluxy::petName(Fluxy::petId())+" • Правая кнопка — убрать");w->show();w->update();
+}
+void AppProxyPanel::mini(){
+ if(auto*w=window->findChild<QWidget*>("fluxMini")){w->show();w->raise();return;}
+ auto*w=new Fluxy::Mini(window);
+ w->opacity->setValue(fluxPrefs().value("flux/opacity",100).toInt());
+ w->pin->setChecked(fluxPrefs().value("flux/pin",true).toBool());
+ connect(w->opacity,&QSlider::valueChanged,w,[](int n){fluxPrefs().setValue("flux/opacity",n);});
+ connect(w->pin,&QToolButton::toggled,w,[](bool on){fluxPrefs().setValue("flux/pin",on);});
+ auto choose=[w](){
+  QDialog d(w);d.setWindowTitle("Fluxy Mini");d.resize(380,140);auto*v=new QVBoxLayout(&d);
+  explain(v,"Сервер для следующего подключения");auto*c=new QComboBox;serverChoices(c,true);v->addWidget(c);
+  c->setCurrentIndex(qMax(0,c->findData(fluxPrefs().value("flux/miniServer",-1))));
+  auto*b=actionButton(v,c->count()?"Выбрать":"Добавьте сервер в Fluxy");b->setEnabled(c->count());connect(b,&QPushButton::clicked,&d,&QDialog::accept);
+  if(d.exec()!=QDialog::Accepted)return -1;
+  int id=c->currentData().toInt();fluxPrefs().setValue("flux/miniServer",id);return id;
+ };
+ connect(w->switcher,&QPushButton::clicked,w,choose);
+ connect(w->toggle,&QPushButton::clicked,w,[this,choose]{
+  if(busy()||recovering()){requestStop();return;}
+  if(Configs::dataStore->started_id>=0){window->profile_stop(false,false,true);return;}
+  int id=fluxPrefs().value("flux/miniServer",-1).toInt();if(id<0||!Configs::profileManager->GetProfile(id))id=choose();
+  if(id<0||busy()||Configs::dataStore->started_id>=0)return;
+  if(hasSelection()){retries=0;beginStart(id,false);}else window->profile_start(id,false);
+ });
+ auto updateMini=[this,w]{
+  int id=Configs::dataStore->started_id;bool live=id>=0;
+  if(!live)id=fluxPrefs().value("flux/miniServer",-1).toInt();
+  auto p=id>=0?Configs::profileManager->GetProfile(id):nullptr;
+  auto title=p?p->DisplayName():QString("Выберите сервер");
+  w->server->setToolTip(title);w->server->setText(w->server->fontMetrics().elidedText(title,Qt::ElideRight,196));
+  w->ping->setText(state==Guarded?"Трафик приостановлен":p&&p->latencyInt>0?QString("%1 мс").arg(p->latencyInt):"Задержка  —");
+  auto speed=[this](const char*k){return QLocale().formattedDataSize(window->property(k).toLongLong(),1);};
+  w->speed->setText(live&&state!=Guarded&&QDateTime::currentMSecsSinceEpoch()-window->property("fluxSampleTime").toLongLong()<5000?"↓ "+speed("fluxRx")+"/с  ↑ "+speed("fluxTx")+"/с":"↓ —    ↑ —");
+  w->toggle->setText(busy()||recovering()||live?"Отключить":hasSelection()?"Подключить приложения":"Подключить");w->face->setVisible(Fluxy::petOn());
+ };
+ auto*t=new QTimer(w);connect(t,&QTimer::timeout,w,updateMini);updateMini();t->start(750);w->show();
+}
+
+void AppProxyPanel::library(){
+ QDialog d(window);d.setWindowTitle("Fluxy • Библиотека приложений");d.resize(556,448);auto*v=new QVBoxLayout(&d);
+ auto*bar=new QHBoxLayout;v->addLayout(bar);auto*q=new QLineEdit;q->setPlaceholderText("Название или путь");bar->addWidget(q,1);
+ auto*cat=new QComboBox;cat->addItems({"Все","Выбранные","Игры","Браузеры","Мессенджеры","Медиа","Другое"});bar->addWidget(cat);
+ auto*rows=new QListWidget;rows->setIconSize({24,24});v->addWidget(rows,1);
+ auto*path=explain(v,"Выберите приложение");path->setMinimumWidth(420);
+ auto*route=new QComboBox;route->addItem("Основной сервер",-1);serverChoices(route);v->addWidget(route);
+ auto prefs=fluxPrefs();auto*child=new QCheckBox("Учитывать дочерние процессы для всех правил");
+ child->setChecked(prefs.value("flux/children").toBool());v->addWidget(child);
+ auto*info=explain(v,"Источники — меню «Пуск», App Paths и добавленные правила.");
+ auto*save=actionButton(v,"Добавить");save->setEnabled(false);
+ auto refresh=[&]{
+  auto*item=rows->currentItem();auto p=item?item->data(PathRole).toString():QString();
+  path->setText(p.isEmpty()?"Выберите приложение":path->fontMetrics().elidedText(p,Qt::ElideMiddle,490));path->setToolTip(p);
+  route->setCurrentIndex(route->findData(prefs.value(FluxRoutes::key(p),-1).toInt()));
+  route->setPlaceholderText("Назначенный сервер удалён. Выберите другой");
+  save->setText(busy()?"Сначала остановите проксирование":item&&item->data(FolderRole).toBool()?"Сохранить правило":"Добавить и сохранить правило");
+  save->setEnabled(item&&!item->isHidden()&&!busy());
+ };
+ auto filter=[&](QListWidgetItem*i){
+  i->setHidden(!(i->text()+i->toolTip()).contains(q->text(),Qt::CaseInsensitive)||
+    (cat->currentIndex()==1&&!i->data(FolderRole).toBool())||(cat->currentIndex()>1&&i->data(FolderRole+1)!=cat->currentText()));
+ };
+ auto search=[&]{for(int j=0;j<rows->count();++j)filter(rows->item(j));refresh();};
+ connect(cat,&QComboBox::currentIndexChanged,&d,search);connect(q,&QLineEdit::textChanged,&d,search);
+ connect(rows,&QListWidget::currentRowChanged,&d,refresh);
+ QFileIconProvider icons;QSet<QString> seen;
+ auto add=[&](QString p,bool existing){
+  p=QDir::fromNativeSeparators(p);if(p.size()<3||p[1]!=':'||GetDriveTypeW(reinterpret_cast<LPCWSTR>(p.left(3).utf16()))!=DRIVE_FIXED)return;
+  QFileInfo f(p);if(!existing&&(!p.endsWith(".exe",Qt::CaseInsensitive)||!f.isFile()||prohibitedSelection(cleanPath(f),false)))return;
+  p=cleanPath(f);if(seen.contains(p.toCaseFolded()))return;seen.insert(p.toCaseFolded());
+  auto group=Fluxy::category(p);auto*i=new QListWidgetItem(icons.icon(f),(existing?"✓  ":"")+f.completeBaseName()+"   ·   "+group);
+  i->setToolTip(p);i->setData(PathRole,p);i->setData(FolderRole,existing);i->setData(FolderRole+1,group);rows->addItem(i);filter(i);
+ };
+ for(auto p:selection())add(p,true);
+ QStringList paths;
+ for(QString root:{"HKEY_CURRENT_USER","HKEY_LOCAL_MACHINE"}){
+  QSettings apps(root+"\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths",QSettings::NativeFormat);
+  for(auto name:apps.childGroups())paths<<apps.value(name+"/Default").toString().remove('"');
+ }
+ for(auto root:QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)){
+  if(root.startsWith("//"))continue;
+  QDirIterator it(root,{"*.lnk"},QDir::Files,QDirIterator::Subdirectories);while(it.hasNext())paths<<it.next();
+ }
+ QTimer poll;connect(&poll,&QTimer::timeout,&d,[&]{
+  for(int n=0;n<4&&!paths.isEmpty();++n){auto p=paths.takeFirst();if(p.endsWith(".lnk",Qt::CaseInsensitive))p=QFileInfo(p).symLinkTarget();add(p,false);}
+  if(paths.isEmpty()){poll.stop();info->setText(QString("Найдено %1 • Категории определены по пути и имени EXE.").arg(rows->count()));}
+ });poll.start(12);
+ connect(save,&QPushButton::clicked,&d,[&]{
+  auto*i=rows->currentItem();if(!i||busy()||route->currentIndex()<0)return;
+  auto p=i->data(PathRole).toString();
+  if(!i->data(FolderRole).toBool()){
+   if(!insertSelection(p,false)){info->setText("Файл недоступен или уже добавлен.");return;}
+   if(!writeSelection()){delete list->takeItem(list->count()-1);info->setText("Ошибка сохранения приложений");return;}
+  }
+  prefs.setValue(FluxRoutes::key(p),route->currentData());prefs.setValue("flux/children",child->isChecked());prefs.sync();updateSelectionStatus();d.accept();
+ });
+ d.exec();
+}
+
+void AppProxyPanel::diagnostics(){
+ QDialog d(window);d.setWindowTitle("Fluxy • Диагностика");d.resize(520,442);
+ auto*v=new QVBoxLayout(&d);
+ explain(v,"Проверка отправит DNS-запрос для github.com и запрос к настроенному тестовому адресу через текущий сервер. IP проверяется отдельно.");
+ auto*run=actionButton(v,"Проверить подключение");
+ auto*server=explain(v,"Сервер   —");auto*dns=explain(v,"DNS   —");auto*local=explain(v,"Локальный SOCKS5   —");
+ auto*ip=actionButton(v,"Сравнить внешний IP…");auto*result=explain(v,"Адреса не сохраняются в отчёте.");
+ explain(v,"Стабильность за 30 дней   •   Успешные тесты");
+ auto*log=new QListWidget;v->addWidget(log,1);
+ auto*exportBtn=actionButton(v,"Сохранить обезличенный отчёт");
+ int total=0,good=0,s=-1,n=-1,l=-1;
+ auto display=[&]{
+  log->clear();total=good=0;auto table=Fluxy::samples(history.days);
+  for(auto id:table.keys()){
+   auto p=Configs::profileManager->GetProfile(id);int ok=0;auto ms=table[id];for(int t:ms)if(t>0)++ok;
+   total+=ms.size();good+=ok;log->addItem(QString("%1%    %2 из %3    ·    %4").arg(100*ok/ms.size()).arg(ok).arg(ms.size()).arg(p?p->DisplayName():QString("Удалённый сервер")));
+  }
+  if(!total)log->addItem("После теста здесь появится статистика.");
+ };display();
+ auto port=[this](){return active()?int(Port):Configs::dataStore->inbound_socks_port;};
+ connect(run,&QPushButton::clicked,&d,[&]{
+  if(Configs::dataStore->started_id<0){server->setText("Сначала подключитесь к серверу.");return;}
+  run->setEnabled(false);s=n=l=-1;int id=Configs::dataStore->started_id;
+  server->setText("Сервер   •   идёт проверка…");dns->setText("DNS   •   ожидание…");local->setText("Локальный SOCKS5   •   ожидание…");
+  auto started=QDateTime::currentMSecsSinceEpoch();
+  auto*job=new QTimer(&d);
+  QHostInfo::lookupHost("github.com",job,[&](const QHostInfo&info){n=!info.addresses().empty();dns->setText(n?"DNS   •   адрес получен":"DNS   •   имя не разрешено, проверьте DNS Windows");});
+  auto*sock=new QTcpSocket(job);sock->setProxy(QNetworkProxy::NoProxy);
+  connect(sock,&QTcpSocket::connected,job,[sock]{sock->write(QByteArray::fromHex("050100"));});
+  connect(sock,&QTcpSocket::readyRead,job,[&,sock]{if(sock->bytesAvailable()<2)return;l=sock->read(2)==QByteArray::fromHex("0500");local->setText(l?"SOCKS5   •   готов":"SOCKS5   •   неверный ответ или требуется авторизация");sock->abort();});
+  connect(sock,&QTcpSocket::errorOccurred,job,[&]{if(l<0){l=0;local->setText("SOCKS5   •   нет ответа, проверьте порт и ядро");}});
+  sock->connectToHost(QHostAddress::LocalHost,port());window->fluxTest();
+  connect(job,&QTimer::timeout,&d,[&,job,id,started]{
+   auto a=property("fluxLastTest").toList();
+   if(s<0&&a.size()==3&&a[0].toInt()==id&&a[2].toLongLong()>=started){
+    s=a[1].toInt()>0;server->setText(s?QString("Сервер   •   %1 мс").arg(a[1].toInt()):"Сервер   •   тест не прошёл, проверьте профиль и тестовый URL");display();
+   }
+   if((s<0||n<0||l<0)&&QDateTime::currentMSecsSinceEpoch()-started<12000)return;
+   if(s<0)server->setText("Сервер   •   истекло время проверки");
+   if(n<0)dns->setText("DNS   •   время ожидания истекло");
+   if(l<0)local->setText("SOCKS5   •   время ожидания истекло");
+   job->stop();job->deleteLater();run->setEnabled(true);
+  });job->start(200);
+ });
+ connect(ip,&QPushButton::clicked,&d,[&]{
+  if(Configs::dataStore->started_id<0||port()<1||port()>65535){result->setText("Нужен подключённый сервер с локальным SOCKS5.");return;}
+  if(QMessageBox::question(&d,"Внешний запрос","api.ipify.org получит два HTTPS-запроса и увидит ваш прямой IP и IP выхода. Первый запрос обходит прокси приложения. VPN и правила маршрутов могут менять результат. Продолжить?",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+  ip->setEnabled(false);result->setText("Сравнение…");
+  auto values=std::make_shared<QStringList>(QStringList{"",""});
+  for(int i:{0,1}){
+   auto*m=new QNetworkAccessManager(&d);m->setProxy(i?QNetworkProxy(QNetworkProxy::Socks5Proxy,"127.0.0.1",port()):QNetworkProxy(QNetworkProxy::NoProxy));
+   QNetworkRequest req(QUrl("https://api.ipify.org/"));req.setTransferTimeout(9000);req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+   auto*r=m->get(req);
+   connect(r,&QNetworkReply::finished,&d,[m,r,i,values,result,ip]{
+    QHostAddress addr;(*values)[i]=!r->error()&&r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()==200&&addr.setAddress(QString::fromLatin1(r->read(128)).trimmed())?addr.toString():"нет ответа";
+    if(!values->contains("")){result->setText("Прямой   "+values->first()+"\nПрокси   "+values->last());ip->setEnabled(true);}m->deleteLater();
+   });
+  }
+ });
+ connect(exportBtn,&QPushButton::clicked,&d,[&]{
+  auto path=QFileDialog::getSaveFileName(&d,"Без адресов, имён и ключей","Fluxy-report.json","JSON (*.json)");
+  if(!path.isEmpty()&&!writeFile(path,QJsonDocument(Fluxy::report(Configs::dataStore->started_id>=0,list->count(),n,l,s,total,good)).toJson()))QMessageBox::warning(&d,"Fluxy","Не удалось записать файл");
+ });d.exec();
+}
+
+#include <nekobox/ui/FluxCopy.hpp>
+namespace {
+QString freshFolder(QWidget*owner,QString label,QString avoid){
+ auto base=QFileDialog::getExistingDirectory(owner,"Где создать новую папку "+label+"?");
+ if(base.isEmpty())return {};
+ base=QFileInfo(base).canonicalFilePath();
+ if(base.isEmpty()||base.startsWith("//")||insidePath(base,folder())||insidePath(base,avoid)||insidePath(base,QDir::currentPath())){
+  QMessageBox::warning(owner,"Fluxy","Выберите отдельный локальный каталог вне программы и профиля.");return {};
+ }
+ auto path=base+"/"+label+"-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz");
+ if(!QDir().mkdir(path)||!QDir().mkdir(path+"/settings")){
+  QMessageBox::warning(owner,"Fluxy","Не удалось создать новую папку.");return {};
+ }
+ return path;
+}
+}
+bool AppProxyPanel::backupProfile(){
+ auto*owner=QApplication::activeModalWidget();if(!owner)owner=window;
+ if(QMessageBox::question(owner,"Резервная копия","В копии будут ключи и адреса серверов. Выберите закрытую локальную папку и не публикуйте её.",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return false;
+ auto path=freshFolder(owner,"Fluxy-Backup",QDir::currentPath());if(path.isEmpty())return false;
+ auto db=dynamic_cast<Configs::FileDatabaseManager*>(Configs::databaseManager.get());
+ Configs::windowSettings->Save();fluxPrefs().sync();
+ if(!db||!db->snapshotTo(path+"/settings/iblis.leveldb")||!Fluxy::settingsCopy(QDir::currentPath(),path+"/settings",selectionPath())){
+  QMessageBox::warning(owner,"Fluxy","Снимок не завершён. Не используйте неполную копию.\n"+path);return false;
+ }
+ QMessageBox::information(owner,"Копия сохранена",path);return true;
+}
+void AppProxyPanel::importProfile(){
+ auto*owner=QApplication::activeModalWidget();if(!owner)owner=window;
+ if(QMessageBox::question(owner,"Импорт в отдельную папку","Укажите папку своей закрытой предыдущей версии или резервной копии с settings. Используйте только доверенный профиль — он может содержать скрипты, настройки сети и секреты. Текущие данные сохранятся. Продолжить?",QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+ auto src=QFileDialog::getExistingDirectory(owner,"Папка старой версии или копии");if(src.isEmpty())return;
+ auto dir=src+"/settings",db=dir+"/iblis.leveldb";
+ if(src.startsWith("//")||!QFileInfo(dir+"/window.ini").isFile()||!QFileInfo(db+"/CURRENT").isFile()||QFileInfo(dir).isJunction()||QFileInfo(dir).isSymLink()||equalPath(QFileInfo(dir).canonicalFilePath(),QDir::current().canonicalPath())){
+  QMessageBox::warning(owner,"Fluxy","Требуется другой локальный профиль с window.ini и базой iblis.leveldb.");return;
+ }
+ auto path=freshFolder(owner,"Fluxy-Imported",src);if(path.isEmpty())return;
+ auto lock=db+"/LOCK";HANDLE handle=CreateFileW(reinterpret_cast<LPCWSTR>(lock.utf16()),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+ if(handle==INVALID_HANDLE_VALUE&&GetLastError()!=ERROR_FILE_NOT_FOUND){
+  QMessageBox::warning(owner,"Fluxy","База занята или недоступна. Закройте старую версию либо импортируйте резервную копию.");return;
+ }
+ bool ok=Fluxy::importDb(db,path+"/settings/iblis.leveldb")&&Fluxy::settingsCopy(dir,path+"/settings",src+"/AppProxySelection.json");
+ if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);
+ if(ok){
+  QSettings imported(path+"/settings/window.ini",QSettings::IniFormat);imported.setValue("flux/welcome",true);
+  for(auto k:{"showybox/appStartupProfile","flux/trigger","flux/appsKey","flux/check","flux/privateGh","flux/desktopPet"})imported.remove(k);
+  imported.setValue("flux/importReview",true);imported.setValue("remember_last_profile",false);imported.sync();ok=imported.status()==QSettings::NoError;
+ }
+ if(!ok||!Fluxy::runtimeCopy(folder(),path)){
+  QMessageBox::warning(owner,"Fluxy","Импорт не завершён. Не запускайте неполную копию.\n"+path);return;
+ }
+ QMessageBox::information(owner,"Импорт завершён","После выхода из текущей версии откройте Fluxy.exe в новой папке. Проверьте прежние режимы сети перед подключением.\n"+path);
+}
+#include <nekobox/ui/FluxGh.hpp>
+void AppProxyPanel::checkFluxy(bool manual){
+ if(property("fluxChecking").toBool())return;setProperty("fluxChecking",true);
+ auto complete=[this,manual](QJsonObject obj,QString error){
+  setProperty("fluxChecking",false);
+  fluxPrefs().setValue("flux/lastCheck",QDate::currentDate());
+  auto tag=obj["tag_name"].toString();
+  if(!error.isEmpty()||Fluxy::version(tag).isNull()){
+   if(error.isEmpty())error="GitHub не вернул корректный номер версии релиза.";
+   if(manual)QMessageBox::warning(window,"Fluxy",error);else Fluxy::toast(window,error);
+   return;
+  }
+  auto link=Fluxy::release(obj,NKR_DEFAULT_VERSION);
+  if(link.isEmpty()){if(manual)QMessageBox::information(window,"Fluxy","Более новой стабильной версии нет.");return;}
+  auto*d=new QDialog(window);d->setAttribute(Qt::WA_DeleteOnClose);d->setWindowTitle("Доступна Fluxy "+tag);d->resize(480,380);
+  auto*v=new QVBoxLayout(d);explain(v,"Новая версия "+tag+"   •   Установлена " NKR_DEFAULT_VERSION);
+  auto*text=new QPlainTextEdit;text->setReadOnly(true);text->setPlainText(obj["body"].toString().left(16000));v->addWidget(text);
+  explain(v,"Сохраним профиль и откроем официальный релиз в браузере. Установка вручную.");
+  connect(actionButton(v,"Создать копию и открыть релиз"),&QPushButton::clicked,d,[this,link,d]{
+   if(backupProfile()&&QDesktopServices::openUrl(QUrl(link)))d->accept();
+  });d->show();
+ };
+ if(fluxPrefs().value("flux/privateGh",false).toBool()){FluxGh::check(this,complete);return;}
+ auto*m=new QNetworkAccessManager(this);
+ QNetworkRequest req(QUrl("https://api.github.com/repos/SeepTM/Fluxy/releases/latest"));
+ req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
+ req.setTransferTimeout(12000);req.setRawHeader("Accept","application/vnd.github+json");req.setRawHeader("User-Agent","Fluxy-Windows");
+ auto*r=m->get(req);
+ connect(r,&QNetworkReply::readyRead,r,[r]{if(r->bytesAvailable()>2097152)r->abort();});
+ connect(r,&QNetworkReply::finished,this,[r,m,complete]{
+  m->deleteLater();int code=r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+  if(code!=200||r->error())return complete({},code==404?"В SeepTM/Fluxy нет доступного релиза.":"Не удалось получить версию GitHub Releases. Проверьте сеть.");
+  complete(QJsonDocument::fromJson(r->readAll()).object(),{});
+ });
+}
+void AppProxyPanel::toolsDialog(){
+ QDialog d(window);d.setWindowTitle("Fluxy • Обслуживание");d.resize(480,420);auto*v=new QVBoxLayout(&d);
+ connect(actionButton(v,"Диагностика подключения"),&QPushButton::clicked,&d,[&]{d.accept();diagnostics();});
+ explain(v,"Обновления   •   SeepTM/Fluxy");
+ auto*priv=new QCheckBox("Использовать авторизованный GitHub CLI");priv->setChecked(fluxPrefs().value("flux/privateGh",false).toBool());v->addWidget(priv);
+ explain(v,"По умолчанию запрос анонимный. Для проверки через свой аккаунт войдите в GitHub CLI через gh auth login. Fluxy не получает токен.");
+ connect(priv,&QCheckBox::toggled,&d,[](bool on){auto s=fluxPrefs();s.setValue("flux/privateGh",on);s.remove("flux/lastCheck");s.sync();});
+ auto*c=new QCheckBox("Проверять раз в день");c->setChecked(fluxPrefs().value("flux/check").toBool());v->addWidget(c);
+ connect(c,&QCheckBox::toggled,&d,[](bool on){fluxPrefs().setValue("flux/check",on);});
+ connect(actionButton(v,"Проверить обновления"),&QPushButton::clicked,&d,[&]{d.accept();checkFluxy(true);});
+ connect(actionButton(v,"Создать резервную копию"),&QPushButton::clicked,this,&AppProxyPanel::backupProfile);
+ connect(actionButton(v,"Импортировать прежний профиль"),&QPushButton::clicked,this,&AppProxyPanel::importProfile);
+ connect(actionButton(v,"Первое подключение"),&QPushButton::clicked,&d,[&]{d.accept();welcome();});d.exec();
+}
+void AppProxyPanel::welcome(){
+ fluxPrefs().setValue("flux/welcome",true);
+ QDialog d(window);d.setWindowTitle("Добро пожаловать в Fluxy");d.resize(438,394);auto*v=new QVBoxLayout(&d);
+ if(Fluxy::petOn())v->addWidget(new Fluxy::PetView,0,Qt::AlignCenter);
+ auto*title=explain(v,"");title->setStyleSheet("font-size:20px;font-weight:bold;");
+ auto*desc=explain(v,"");desc->setMinimumHeight(66);
+ auto*go=actionButton(v,"");auto*next=actionButton(v,"Далее");auto*old=actionButton(v,"У меня уже есть профиль");
+ int step=0;
+ auto showStep=[&]{
+  title->setText(QStringList{"1 / 3    Добавьте сервер","2 / 3    Выберите приложения","3 / 3    Подключитесь"}[step]);
+  desc->setText(QStringList{"На странице «Серверы» добавьте профиль или импортируйте ссылку от провайдера. Проверьте задержку и выберите нужную строку.","Для выборочного прокси добавьте EXE, работающий процесс или программу из библиотеки. Там же можно назначить отдельный сервер.","На главной проверьте сервер и режим. Нажмите «Подключить». Для перехвата приложений Windows может запросить права администратора."}[step]);
+  go->setText(QStringList{"Открыть серверы","Открыть приложения","Перейти на главную"}[step]);next->setText(step==2?"Сначала":"Далее");
+ };showStep();
+ connect(next,&QPushButton::clicked,&d,[&]{step=(step+1)%3;showStep();});
+ connect(go,&QPushButton::clicked,&d,[&]{d.accept();StudioDesign::navigate(window,QStringList{"servers","apps","home"}[step]);});
+ connect(old,&QPushButton::clicked,&d,[&]{d.accept();importProfile();});d.exec();
+}

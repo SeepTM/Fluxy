@@ -3,7 +3,7 @@ set -e
 
 source script/env_deploy.sh
 export CURDIR="$SRC_ROOT"
-nekoray=$EXECUTABLE_NAME
+nekoray=Fluxy
 
 if [[ $1 == "x86_64" || -z $1 ]]; then
   ARCH="windows64"
@@ -50,7 +50,6 @@ then
 fi
 
 cp "$rel/$nekoray.exe" "$DEST"
-cp "$SRC_ROOT/script/NekoBox-Portable.cmd" "$DEST/"
 for runtime_dll in "$rel/"*.dll; do
   if [[ -f "$runtime_dll" ]]; then
     cp "$runtime_dll" "$DEST"

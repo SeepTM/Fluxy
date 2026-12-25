@@ -1,6 +1,7 @@
 
 
 #include <nekobox/dataStore/RouteEntity.h>
+#include <nekobox/ui/FluxRoutes.hpp>
 #include <nekobox/dataStore/Utils.hpp>
 
 #include <nekobox/api/RPC.h>
@@ -764,6 +765,11 @@ BuildConfig(const std::shared_ptr<ProxyEntity> &ent, bool forTest,
   status->forTest = forTest;
   status->forExport = forExport;
   status->chainID = chainID;
+#ifdef Q_OS_WIN
+  if(dataStore->app_proxy_mode&&!forTest&&!forExport&&ent&&ent->IsFullConfig()){
+    result->error="Fluxy: полный конфиг не поддерживает отдельные маршруты приложений.";return result;
+  }
+#endif
 
   if (status->ent != nullptr && status->ent->type == "custom") {
     auto customBean = ent->CustomBean();
@@ -2040,7 +2046,10 @@ skip_multiple_jobs:
 
   // Dedicated loopback SOCKS ingress for the native selected-application engine.
 #ifdef Q_OS_WIN
-  if (dataStore->app_proxy_mode && !status->forTest && !blockAll) {
+  const bool appMode=dataStore->app_proxy_mode && !status->forTest && !status->forExport && !blockAll;
+  const auto appPlan=appMode?FluxRoutes::current():FluxRoutes::Plan{};
+  if (appMode) {
+    for(int id:appPlan.ports.keys())status->inbounds+=appPlan.inbound(id);
     status->inbounds += QJsonObject{{"tag","app-proxy-in"},{"type","mixed"},{"listen","127.0.0.1"},{"listen_port",20868}};
   }
 #endif
@@ -2136,6 +2145,15 @@ skip_multiple_jobs:
     }
     auto neededOutbounds = routeChain->get_used_outbounds();
     auto neededRuleSets = routeChain->get_used_rule_sets();
+#ifdef Q_OS_WIN
+    for(int id:appPlan.ports.keys()){
+      auto target=profileManager->GetProfile(id);
+      if(!target||target->chain_link||target->IsFullConfig()||!profileManager->GetGroup(target->gid)||profileManager->GetGroup(target->gid)->archive){
+        status->result->error="Fluxy: сервер приложения отсутствует или недоступен.";return;
+      }
+      if(id!=status->ent->id&&!neededOutbounds->contains(id))neededOutbounds->append(id);
+    }
+#endif
     std::map<int, QString> outboundMap;
     outboundMap[proxyID] = "proxy";
     outboundMap[directID] = "direct";
@@ -2179,7 +2197,12 @@ skip_multiple_jobs:
     }
     auto routeRules = status->xrayRuntime.transportRules;
 #ifdef Q_OS_WIN
-    if (dataStore->app_proxy_mode && !status->forTest && !blockAll) {
+    if (appMode) {
+      for(int id:appPlan.ports.keys()){
+        QString tag=id==status->ent->id?"proxy":outboundMap[id];
+        if(tag.isEmpty()||tag=="direct"||tag=="block"){status->result->error="Fluxy: маршрут приложения недоступен.";return;}
+        routeRules+=appPlan.rule(id,tag);
+      }
       routeRules += QJsonObject{{"inbound",QJsonArray{"app-proxy-in"}},{"action","route"},{"outbound","proxy"}};
     }
 #endif

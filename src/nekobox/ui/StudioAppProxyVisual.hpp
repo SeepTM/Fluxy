@@ -54,7 +54,8 @@ public:
             p->setBrush(chosen?(dark?opt.palette.color(QPalette::Highlight).lighter(130):QColor("#b4ded5")):(dark?QColor("#273945"):QColor("#e0e9ed")));
             p->drawRoundedRect(chip,5,5);
             p->setFont(badgeFont); p->setPen(dark?QColor("#a1c9d0"):QColor("#426c77"));
-            p->drawText(chip,Qt::AlignCenter,folder?QStringLiteral("ВСЕ EXE"):QStringLiteral("ПРОЦЕСС"));
+            const auto value=index.data(Qt::UserRole+3).toString();
+            p->drawText(chip,Qt::AlignCenter,value.isEmpty()?(folder?QStringLiteral("ВСЕ EXE"):QStringLiteral("ПРОЦЕСС")):value);
         }
         p->restore();
     }
@@ -68,6 +69,8 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     AppProxyPresentation v;
     auto *layout=new QVBoxLayout(widget);
     widget->setObjectName("studioAppsPanel");
+    auto *library=new QPushButton("Библиотека и серверы приложений",widget);
+    library->setObjectName("fluxLibrary");layout->addWidget(library);
     layout->setContentsMargins(0,0,0,0); layout->setSpacing(10);
     auto *edit=new QHBoxLayout(); edit->setSpacing(7);
     v.add=new QPushButton(QStringLiteral("+ Приложение"),widget);
@@ -95,7 +98,12 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     empty->setWordWrap(true);
     empty->setAlignment(Qt::AlignCenter);
     empty->setAttribute(Qt::WA_TransparentForMouseEvents);
-    (new QVBoxLayout(v.list->viewport()))->addWidget(empty);
+    auto *emptyLayout=new QVBoxLayout(v.list->viewport());emptyLayout->setSpacing(1);emptyLayout->setContentsMargins(2,2,2,2);
+    auto *art=new QLabel;art->setObjectName("fluxEmptyArt");art->setAlignment(Qt::AlignCenter);art->setPixmap(Fluxy::logo(44));art->setAttribute(Qt::WA_TransparentForMouseEvents);
+    emptyLayout->addStretch();emptyLayout->addWidget(art);emptyLayout->addWidget(empty);emptyLayout->addStretch();
+    auto syncArt=[list=v.list,art]{art->setVisible(list->count()==0&&Fluxy::petOn());};
+    QObject::connect(v.list->model(),&QAbstractItemModel::rowsInserted,art,syncArt);
+    QObject::connect(v.list->model(),&QAbstractItemModel::rowsRemoved,art,syncArt);syncArt();
     auto syncEmpty=[list=v.list,empty]{empty->setVisible(list->count()==0);};
     QObject::connect(v.list->model(),&QAbstractItemModel::rowsInserted,empty,syncEmpty);
     QObject::connect(v.list->model(),&QAbstractItemModel::rowsRemoved,empty,syncEmpty);

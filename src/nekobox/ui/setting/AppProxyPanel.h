@@ -32,11 +32,23 @@ public:
     void recordTest(int id,int latency);
     void coreLost();
     void coreReady();
+    void startExtras(bool first);
+    void checkFluxy(bool manual);
+    void library();
+    void diagnostics();
+    void welcome();
+    void toolsDialog();
+    void mini();
+    void petStudio();
+    void desktopPet();
+    bool backupProfile();
+    void importProfile();
     bool nativeEventFilter(const QByteArray&,void*,qintptr*) override;
     bool eventFilter(QObject*,QEvent*) override;
 
 private:
-    enum Phase { Idle, Starting, WaitingWorker, Active, Stopping, StopPending };
+    enum Phase { Idle, Starting, WaitingWorker, Active, Guarded, Stopping, StopPending };
+    void holdRoutes();
     MainWindow *window;
     Fluxy::History history;
     bool resumed=false,wasActive=false,seenTrigger=false,readyCore=false,wasSleeping=false;

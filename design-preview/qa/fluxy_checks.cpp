@@ -1,4 +1,7 @@
 #include <nekobox/ui/FluxyHistory.hpp>
+#include <nekobox/ui/FluxServices.hpp>
+#include <nekobox/ui/FluxCopy.hpp>
+#include <nekobox/ui/FluxRoutes.hpp>
 #include <nekobox/ui/FluxyLight.hpp>
 #include <QTemporaryDir>
 #include <QProcess>
@@ -48,12 +51,55 @@ int main(int argc,char **argv){
     auto getNav=[&](const QString& name){for(auto *b:w.findChildren<QPushButton*>())if(b->property("studioPage").toString()==name)return b;return static_cast<QPushButton*>(nullptr);};
     auto nav=[&](const QString& name){auto *b=getNav(name);if(!b)return false;b->click();app.processEvents();return b->property("studioNavActive").toBool();};
     auto wait=[](){QEventLoop loop;QTimer::singleShot(285,&loop,&QEventLoop::quit);loop.exec();};
-    auto base=app.applicationDirPath()+"/fluxy-";
-    auto *pet=w.findChild<QComboBox*>("fluxPet");verify(pet&&pet->count()==6,"six pets");
+    auto base=app.applicationDirPath()+"/next-";
+    auto *pet=w.findChild<QComboBox*>("fluxPet");verify(pet&&pet->count()==7,"seven pets");
     if(!pet)return 1;
-    QPixmap lineup(600,120);lineup.fill(QColor("#151b21"));QPainter painter(&lineup);
-    for(int i=0;i<6;++i){pet->setCurrentIndex(i);wait();auto *animal=w.findChild<QWidget*>("showySidebarCat");painter.drawPixmap(i*100+6,10,animal->grab());}
-    painter.end();lineup.save(base+"pets.png");
+    QTemporaryDir config;if(!config.isValid())return 1;
+    QSettings prefs(config.filePath("window.ini"),QSettings::IniFormat);StudioWindow::bindPet(pet,prefs);
+    auto *animal=dynamic_cast<StudioWindow::SidebarCat*>(w.findChild<QWidget*>("showySidebarCat"));
+    if(!animal)return 1;
+    auto render=[&](QList<int> ids,int scale,QString name){
+        QPixmap pix(116*ids.size()*scale,130*scale);pix.fill(QColor("#151b21"));QPainter p(&pix);p.scale(scale,scale);p.translate(8,10);
+        for(auto id:ids){Fluxy::draw(p,id);p.translate(116,0);}p.end();pix.save(base+name+".png");
+    };
+    render({1,6},4,"pair");render({0,1,2,3,4,5,6},2,"pets");
+    QPixmap states(960,300);states.fill(QColor("#151b21"));QPainter painter(&states);
+    for(int i=0;i<7;++i){
+        pet->setCurrentIndex(i);wait();prefs.sync();QComboBox restored;restored.addItems(Fluxy::petLabels());
+        QSettings reopened(prefs.fileName(),QSettings::IniFormat);StudioWindow::bindPet(&restored,reopened);
+        verify(restored.currentIndex()==i,"pet restored");
+        if(i!=1&&i!=6)continue;
+        w.resize(1070,610);nav("settings");wait();w.grab().save(base+Fluxy::pets().at(i)+"-window.png");
+        for(int compact:{0,1}){
+            animal->parentWidget()->setFixedWidth(compact?72:194);wait();
+            verify(animal->isVisible()&&animal->width()==(compact?66:88),"pet fits sidebar");
+            for(int mood:{0,2,3,4}){animal->react(mood);wait();painter.drawPixmap((i==1?0:480)+(mood?mood-1:0)*120,compact*135,animal->grab());}
+        }
+        animal->parentWidget()->setFixedWidth(194);
+    }
+    painter.end();states.save(base+"states.png");
+    QTimer::singleShot(240,&w,[&]{
+        auto*dlg=qobject_cast<QDialog*>(app.activeModalWidget());if(!dlg)return;
+        auto cards=dlg->findChildren<QPushButton*>();for(auto*b:cards)if(b->isCheckable()){verify(b->height()>=126,"card fits");b->click();}
+        dlg->findChild<QLineEdit*>()->setText("Бамбук");
+        dlg->grab().save(base+"cards.png");dlg->accept();
+    });
+    Fluxy::petDialog(&w,pet,prefs,[]{});
+    verify(Fluxy::petName(6)=="Бамбук"&&pet->currentIndex()==6,"cards saved");
+    Fluxy::Mini mini(&w);mini.server->setText("Mock Profile");mini.ping->setText("42 мс");mini.speed->setText("↓ 3 МБ/с  ↑ 12 КБ/с");mini.toggle->setText("Подключить приложения");mini.show();wait();
+    mini.grab().save(base+"mini.png");mini.hide();
+    verify(Fluxy::category("C:/Steam/f.exe")=="Игры"&&Fluxy::category("firefox.exe")=="Браузеры","categories");
+    verify(!Fluxy::release({{"tag_name","v5.11.29"}},"5.11.28.7").isEmpty()&&Fluxy::release({{"tag_name","v9.1/../../x"}},"5.11.28.7").isEmpty(),"release allowlist");
+    verify(Fluxy::release({{"tag_name","v5.11.28.7"}},"5.11.28.7").isEmpty(),"no downgrade");
+    auto report=Fluxy::report(true,2,1,1,1,3,2);bool safe=report.size()==8;for(auto val:report)safe&=val.isDouble()||val.isBool();verify(safe,"report scalar whitelist");
+    prefs.setValue(FluxRoutes::key("C:/a.exe"),12);prefs.setValue("flux/children",true);
+    auto plan=FluxRoutes::make({"C:/A.exe","C:/b.exe"},prefs);FluxRoutes::Plan copyPlan;
+    verify(copyPlan.load(plan.data())&&copyPlan.children&&copyPlan.port("c:/a.exe")==20869&&copyPlan.port("C:/b.exe")==20868,"per app routing");
+    verify(copyPlan.inbound(12)["listen"]=="127.0.0.1"&&copyPlan.rule(12,"out")["outbound"]=="out","loopback only");
+    verify(!copyPlan.load("{}"),"reject empty plan");
+    app.setProperty("fluxMotion",0);animal->syncMotion();pet->setCurrentIndex(1);
+    auto still=animal->grab().toImage();wait();verify(still==animal->grab().toImage(),"disabled motion");
+    app.setProperty("fluxMotion",2);animal->syncMotion();
     pet->setCurrentIndex(0);
     for(auto size:{QSize(680,500),QSize(1070,610)}){
       w.resize(size);
@@ -68,6 +114,13 @@ int main(int argc,char **argv){
     for(auto *b:w.findChildren<QPushButton*>("studioNav"))b->setIcon(StudioDesign::navigationIcon(b->property("studioPage").toString()));
     nav("home");wait();w.grab().save(base+"light.png");
     QTemporaryDir tmp;if(!tmp.isValid())return 2;
+    auto scratch=tmp.path();QDir().mkpath(scratch+"/old/iblis.leveldb");QDir().mkpath(scratch+"/new/settings");
+    auto fixture=[&](QString p,QByteArray data){QFile f(scratch+p);return f.open(QIODevice::WriteOnly)&&f.write(data)==data.size();};
+    fixture("/old/iblis.leveldb/CURRENT","MANIFEST-000001");fixture("/old/iblis.leveldb/MANIFEST-000001","data");fixture("/old/iblis.leveldb/LOCK","locked");
+    fixture("/old/window.ini","first_start=false");fixture("/old/unknown.exe","mock");fixture("/rules.json","[]");
+    verify(Fluxy::settingsCopy(scratch+"/old",scratch+"/new/settings",scratch+"/rules.json")&&!QFile::exists(scratch+"/new/settings/unknown.exe"),"import whitelist");
+    verify(Fluxy::importDb(scratch+"/old/iblis.leveldb",scratch+"/new/settings/iblis.leveldb")&&!QFile::exists(scratch+"/new/settings/iblis.leveldb/LOCK"),"copy manifest without lock");
+    verify(!Fluxy::importDb(scratch+"/old/iblis.leveldb",scratch+"/new/settings/iblis.leveldb"),"no overwrite");
     Fluxy::History h(tmp.filePath("stats.json"));
     h.begin();QJsonObject snapshot{{"token","test"},{"bytes",QJsonObject{{"one.exe",QJsonArray{100,10}},{"two.exe",QJsonArray{50,20}}}}};
     h.ingest("test",snapshot);h.ingest("test",snapshot);h.ingest("test",QJsonObject{{"token","wrong"}},true);

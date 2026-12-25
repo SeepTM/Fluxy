@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 
-project(nekobox VERSION 5.11.28.7)
+project(nekobox VERSION 5.11.28.8)
 
 option(GENERATE_VERSION_AND_CHANGELOG "Generate only changelog and version" OFF)
 
@@ -315,6 +315,9 @@ qt_add_executable(nekobox
 )
 
 # Target
+if(WIN32)
+    set_target_properties(nekobox PROPERTIES OUTPUT_NAME "Fluxy")
+endif()
 set_property(TARGET nekobox PROPERTY AUTOUIC ON)
 set_property(TARGET nekobox PROPERTY AUTOMOC ON)
 set_property(TARGET nekobox PROPERTY AUTORCC ON)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FluxyMotion.hpp"
+#include "FluxPets.hpp"
 #include <QAbstractButton>
 #include <QMainWindow>
 #include <QMouseEvent>
@@ -9,6 +10,7 @@
 #include <QTimer>
 #include <QVariantAnimation>
 #include <QWindow>
+#include <QSettings>
 
 namespace StudioWindow {
 
@@ -146,17 +148,17 @@ private:
 };
 
 class SidebarCat final : public QWidget {
- int type=0,mood=0; qreal shown=0;QPointF gaze;QPoint last;
+ int type=0,mood=0; qreal shown=0,phase=0;QPointF gaze;QPoint last;
  QTimer eyes,reset;QElapsedTimer idle;QVariantAnimation slide;
  bool tilt=false,asleep=false;
  void peek(bool up){
-    if(!Fluxy::animate(this)){slide.stop();shown=up;update();return;}
+    if(!Fluxy::animate(this)){slide.stop();shown=1.;update();return;}
     slide.stop();slide.setDuration(Fluxy::motion()==1?150:220);slide.setStartValue(shown);slide.setEndValue(up?1.:0.);slide.setEasingCurve(QEasingCurve::OutCubic);slide.start();
  }
  void place(){
    auto*s=parentWidget();setFixedSize(s->width()<90?QSize(66,75):QSize(88,100));move((s->width()-width())/2,s->height()-height());
    bool fits=y()>=0;for(auto*b:s->findChildren<QAbstractButton*>())if(!b->isHidden()&&b->mapTo(s,QPoint()).y()+b->height()>y())fits=false;
-   setVisible(fits);
+   setVisible(fits&&Fluxy::petOn());
  }
 public:
  explicit SidebarCat(QWidget*s):QWidget(s){
@@ -165,12 +167,19 @@ public:
    reset.setSingleShot(true);connect(&reset,&QTimer::timeout,this,[this]{mood=0;peek(underMouse());update();});
    connect(&eyes,&QTimer::timeout,this,[this]{
      if(!Fluxy::animate(this))return;
+     if(underMouse()||mood==3){phase=std::fmod(phase+.24,6.283185);update();}
+     else if(phase){phase=0;update();}
      auto pos=QCursor::pos();if(pos!=last){last=pos;idle.restart();}
      auto d=mapFromGlobal(pos)-rect().center();QPointF next(qBound(-2.,d.x()/65.,2.),qBound(-2.,d.y()/65.,2.));
      bool nap=idle.elapsed()>45000;if(nap!=asleep||gaze!=next){asleep=nap;gaze=next;update();}
    });place();
  }
- void choose(int i){type=qBound(0,i,5);react(3);}
+ void syncMotion(){
+   place();setToolTip(Fluxy::petName(type));slide.stop();eyes.stop();asleep=false;gaze={};phase=0;
+   if(isVisible()&&Fluxy::motion())eyes.start(90);
+   peek(true);reset.start(3100);update();
+ }
+ void choose(int i){if(i<0||i>=Fluxy::pets().size())return;type=i;qApp->setProperty("fluxId",i);setToolTip(Fluxy::petName(type));tilt=false;react(0);}
  void setLlama(bool on){choose(on?1:0);}
  void react(int m){mood=m;idle.restart();asleep=false;if(!isVisible()||window()->isMinimized())return;peek(true);reset.start(2600);update();}
 protected:
@@ -179,20 +188,27 @@ protected:
    if(e->type()==QEvent::MouseMove||e->type()==QEvent::KeyPress)idle.restart();
    return QWidget::eventFilter(o,e);
  }
- void showEvent(QShowEvent*)override{eyes.start(90);peek(true);reset.start(3100);}
+ void showEvent(QShowEvent*)override{syncMotion();}
  void hideEvent(QHideEvent*)override{eyes.stop();reset.stop();slide.stop();mood=0;}
  void enterEvent(QEnterEvent*)override{idle.restart();peek(true);}
  void leaveEvent(QEvent*)override{if(!reset.isActive())peek(false);}
  void mousePressEvent(QMouseEvent*)override{tilt=!tilt;react(3);}
  void paintEvent(QPaintEvent*)override{
    QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.scale(width()/88.,height()/100.);p.translate(44,55+(1-shown)*45);
-   p.rotate(tilt?-7:0);p.translate(-42,-42);p.scale(.84,.84);
+   if(type==1){p.translate(0,-5-(1-shown)*10);p.rotate(tilt?-5:0);p.scale(.84,.84);p.translate(-50,-55);}
+   else{p.rotate(tilt?-6:0);p.translate(-42,-42);p.scale(.84,.84);}
    auto now=QDate::currentDate();bool festive=(now.month()==12&&now.day()>=20)||(now.month()==1&&now.day()<=8)||qApp->property("fluxHoliday").toBool();
-   if(type==1){p.setBrush(QColor("#fff1de"));p.setPen(QPen(QColor("#112431"),3));p.drawRoundedRect(33,50,34,52,10,10);p.translate(10,-8);p.scale(.8,.8);}
-   Fluxy::draw(p,type,gaze,mood?mood:asleep?2:0,festive);
+   if(phase){p.translate(50,55);p.scale(.91,.91);p.translate(-50,-55);}
+   Fluxy::portrait(p,type,Fluxy::motion()?gaze:QPointF(),mood?mood:asleep?2:0,festive,Fluxy::scarf(type),phase);
    if(asleep&&!mood){p.setPen(qApp->palette().color(QPalette::Link));p.drawText(77,23,"Zz");}
  }
 };
+inline void bindPet(QComboBox *pet,QSettings &prefs){
+    pet->setCurrentIndex(qMax(0,int(Fluxy::pets().indexOf(prefs.value("showybox/character","cat").toString()))));
+    QObject::connect(pet,&QComboBox::currentIndexChanged,pet,[file=prefs.fileName()](int i){
+        if(i>=0&&i<Fluxy::pets().size())QSettings(file,QSettings::IniFormat).setValue("showybox/character",Fluxy::pets().at(i));
+    });
+}
 inline void install(QMainWindow *window, QWidget *sidebar) {
     if (!window || !window->centralWidget() || !sidebar || window->findChild<QWidget *>("studioCaption")) return;
     window->setWindowFlag(Qt::FramelessWindowHint);

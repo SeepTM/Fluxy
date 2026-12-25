@@ -229,6 +229,25 @@ FileDatabaseManager::FileDatabaseManager()
 #endif
 };
 
+bool FileDatabaseManager::snapshotTo(const QString &destination) {
+#ifndef SKIP_LEVELDB
+  if(!database||QFileInfo::exists(destination))return false;
+  rocksdb::Options opts;
+  opts.create_if_missing=true;opts.error_if_exists=true;
+  rocksdb::DB *raw=nullptr;
+  if(!rocksdb::DB::Open(opts,destination.toStdString(),&raw).ok())return false;
+  std::unique_ptr<rocksdb::DB> copy(raw);
+  rocksdb::ReadOptions read;read.verify_checksums=true;read.fill_cache=false;
+  std::unique_ptr<rocksdb::Iterator> it(database->NewIterator(read));
+  rocksdb::WriteOptions write;write.sync=true;
+  rocksdb::WriteBatch batch;
+  for(it->SeekToFirst();it->Valid();it->Next())batch.Put(it->key(),it->value());
+  return it->status().ok()&&copy->Write(write,&batch).ok();
+#else
+  return false;
+#endif
+}
+
 FileDatabaseManager::~FileDatabaseManager() {
 #ifndef SKIP_LEVELDB
 //  this->database->CompactRange(rocksdb::CompactRangeOptions(), nullptr, nullptr);

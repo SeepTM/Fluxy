@@ -1,6 +1,8 @@
 #pragma once
 #include <nekobox/ui/StudioWindow.hpp>
 #include <QButtonGroup>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QGridLayout>
 // Visual-only native layout helpers. No profile, core or network dependencies.
 // Kept separate so a driver-free offscreen render can exercise the same layout.
@@ -239,6 +241,14 @@ protected:
         p.setPen(QPen(QColor("#71808a"),1.5));p.drawPath(smooth(up));
         p.setPen(QPen(accent,2));p.drawPath(line);
     }
+    bool event(QEvent*e)override{
+        if(e->type()==QEvent::ToolTip&&!rx.isEmpty()){
+            auto *h=static_cast<QHelpEvent*>(e);
+            int i=qBound(0,qRound((h->pos().x()-2.)/qMax(1,width()-4)*(rx.size()-1)),int(rx.size()-1));
+            QToolTip::showText(h->globalPos(),QString("↓ %1/с   ↑ %2/с").arg(QLocale().formattedDataSize(rx[i]),QLocale().formattedDataSize(tx[i])),this);return true;
+        }
+        return QWidget::event(e);
+    }
 private:QList<qreal> rx,tx;quint64 revision=0;
 };
 inline void pushTrafficSample(QMainWindow *window,qreal down,qreal up){
@@ -463,6 +473,8 @@ inline bool applyMainWindow(QMainWindow *window) {
     auto *brandText=new QVBoxLayout(); brandText->setSpacing(0);
     brandText->addWidget(label("studioBrand","Fluxy",sidebar));
     brand->addLayout(brandText,1); side->addLayout(brand);
+    auto *mini=new QPushButton("Mini",sidebar);mini->setObjectName("fluxMiniOpen");mini->setToolTip("Открыть Fluxy Mini");
+    mini->setStyleSheet("padding:3px 6px;font-size:12px;");brand->addWidget(mini);
     side->addSpacing(25);
     auto addNav=[&](const QString &key,const QString &text){
         auto *b=new QPushButton(text,sidebar);b->setObjectName("studioNav");b->setProperty("studioPage",key);b->setProperty("studioNavActive",false);b->setMinimumHeight(40);
@@ -724,9 +736,11 @@ inline bool applyMainWindow(QMainWindow *window) {
     appearance->addStretch();
     appearance->addWidget(label("studioCharacterLabel",QStringLiteral("Персонаж"),settingsCard));
     auto *pet=new QComboBox(settingsCard);pet->setObjectName("fluxPet");
-    pet->addItems({"Кот","Лама","Лиса","Капибара","Енот","Пингвин"});appearance->addWidget(pet);
+    pet->addItems(Fluxy::petLabels());pet->hide();
+    auto *petsButton=new QPushButton("Питомцы",settingsCard);petsButton->setObjectName("fluxPets");appearance->addWidget(petsButton);
     advanced->addLayout(appearance);
     auto *extras=new QPushButton("Оформление и запуск",settingsCard);extras->setObjectName("fluxOptions");advanced->addWidget(extras);
+    auto *extraTools=new QPushButton("Диагностика, обновления и копии",settingsCard);extraTools->setObjectName("fluxTools");advanced->addWidget(extraTools);
     auto *accent=new QCheckBox(QStringLiteral("Акцент Windows"),settingsCard);
     accent->setObjectName("studioAccentToggle");accent->setToolTip(QStringLiteral("Использовать системный цвет Windows"));advanced->addWidget(accent);
     auto *classic=new QCheckBox(QStringLiteral("Показать классическую строку меню"),settingsCard);

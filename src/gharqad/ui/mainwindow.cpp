@@ -834,7 +834,9 @@ MainWindow::MainWindow(QWidget *parent)
   // software_name
   {
     QSettings globalSettings = getGlobal();
-#ifdef NKR_DYNAMIC_VERSION
+#if defined(Q_OS_WIN) && defined(NKR_DEFAULT_VERSION)
+    software_version = NKR_DEFAULT_VERSION;
+#elif defined(NKR_DYNAMIC_VERSION)
     software_version = globalSettings
                            .value("program_version",
 #ifdef NKR_DEFAULT_VERSION
@@ -880,11 +882,11 @@ MainWindow::MainWindow(QWidget *parent)
   ui->setupUi(this);
   StudioDesign::applyMainWindow(this);
   auto prefs=Configs::windowSettings->settings();
+  Fluxy::loadPets(prefs);
   qApp->setProperty("fluxMotion",prefs.value("flux/motion",2));
   qApp->setProperty("fluxHoliday",prefs.value("flux/holiday",false));
   if(auto *pet=findChild<QComboBox*>("fluxPet")){
-    pet->setCurrentIndex(qMax(0,int(Fluxy::pets().indexOf(prefs.value("showybox/character","cat").toString()))));
-    connect(pet,&QComboBox::currentIndexChanged,this,[](int i){if(i>=0)Configs::windowSettings->settings().setValue("showybox/character",Fluxy::pets().at(i));});
+    StudioWindow::bindPet(pet,prefs);
   }
   tray=nullptr;
   auto *studioVisualTimer=new QTimer(this); studioVisualTimer->setInterval(250);
@@ -893,7 +895,7 @@ MainWindow::MainWindow(QWidget *parent)
     if(isVisible()&&!isMinimized())StudioDesign::syncPrimaryButton(this,phase,ui->start_stop_button->isEnabled());
     int state=phase==1||phase==3?1:phase==2?2:property("fluxError").toBool()?3:0;
 #ifdef Q_OS_WIN
-    if(appProxyPanel&&appProxyPanel->busy())state=appProxyPanel->active()?2:1;
+    if(appProxyPanel&&appProxyPanel->busy())state=appProxyPanel->active()?2:property("fluxError").toBool()?3:1;
 #endif
     if(tray&&state!=property("fluxTray").toInt()){
       if(state==2)setProperty("fluxError",false);
@@ -1285,7 +1287,13 @@ MainWindow::MainWindow(QWidget *parent)
   ui->menubar->setVisible(false);
 #ifndef SKIP_UPDATE_BUTTON
   connect(ui->menu_update, &QAction::triggered, this,
-          [=, this] { runOnNewThread([=, this] { CheckUpdate(true); }); });
+          [=, this] {
+#ifdef Q_OS_WIN
+            if(appProxyPanel)appProxyPanel->checkFluxy(true);
+#else
+            runOnNewThread([=, this] { CheckUpdate(true); });
+#endif
+          });
 #ifndef SKIP_JS_UPDATER
   if (!QFile::exists(getResource("check_new_release.js"))) {
     goto updater_hide;
@@ -1501,6 +1509,8 @@ skip_updater_hide:
     trayMenu->addAction(ui->actionToggle_window);
 #ifdef Q_OS_WIN
     if(appProxyPanel){
+      trayMenu->addAction("Fluxy Mini",this,[this]{appProxyPanel->mini();});
+      trayMenu->addAction("Диагностика",this,[this]{appProxyPanel->diagnostics();});
       trayMenu->addAction(appProxyPanel->busy()||appProxyPanel->recovering()?"Отключить приложения":"Подключить приложения",this,[this]{
         CHECK_ACTION_ACCESS_W
         if(appProxyPanel->busy()||appProxyPanel->recovering())appProxyPanel->requestStop();else appProxyPanel->requestStart();
@@ -2084,9 +2094,11 @@ skip_updater_hide:
     hide();
   }
 #ifndef SKIP_UPDATE_BUTTON
+#ifndef Q_OS_WIN
   if (Configs::windowSettings->startup_update == true) {
     runOnNewThread([=, this] { CheckUpdate(); });
   }
+#endif
 #endif
   ui->data_view->setStyleSheet("background: transparent; border: none;");
   ui->searchBox->setHidden(true);
@@ -2107,7 +2119,11 @@ skip_updater_hide:
       });
   set_searchBox();
 
+#ifdef Q_OS_WIN
+  if(appProxyPanel)appProxyPanel->startExtras(Configs::windowSettings->first_start);
+#else
   announcement_message(Configs::windowSettings->first_start);
+#endif
   Configs::windowSettings->first_start = false;
 
   this->refresh_groups();
@@ -2490,6 +2506,18 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
       qDebug() << "IsAdmin After Core Started" <<
 #endif
           Configs::IsAdmin(true);
+#ifdef Q_OS_WIN
+      if(Configs::windowSettings->settings().value("flux/importReview").toBool()){
+        auto prefs=Configs::windowSettings->settings();
+        prefs.remove("flux/importReview");prefs.sync();
+        Configs::dataStore->remember_spmode.clear();
+        Configs::dataStore->remember_id=-1;
+        Configs::dataStore->system_dns_set=false;
+        Configs::dataStore->flag_dns_set=false;Configs::dataStore->flag_restart_tun_on=false;
+        setProperty("studioStartupCancelled",true);
+        Fluxy::toast(this,tr("Профиль импортирован. Проверьте режим и подключитесь вручную."));
+      }
+#endif
       if (Configs::dataStore->remember_spmode.contains("system_proxy")) {
         set_spmode_system_proxy(true, false);
       }
@@ -3324,6 +3352,7 @@ void setAppIcon(Icon::TrayIconStatus icon_status_new, QSystemTrayIcon *tray,
 
 void MainWindow::update_traffic_graph(int proxyDl, int proxyUp, int directDl,
                                       int directUp) {
+  setProperty("fluxRx",proxyDl);setProperty("fluxTx",proxyUp);setProperty("fluxSampleTime",QDateTime::currentMSecsSinceEpoch());
   if(!Configs::dataStore->disable_traffic_stats) StudioDesign::pushTrafficSample(this,proxyDl,proxyUp);
   if (speedChartWidget &&
       ui->stats_widget->currentWidget() == ui->graph_tab) {
@@ -5589,7 +5618,7 @@ skip1:
   }
   {
     auto resp = NetworkRequestHelper::HttpGet(
-        "https://api.github.com/repos/qr243vbi/nekobox/releases");
+        "https://api.github.com/repos/SeepTM/Fluxy/releases");
     if (!resp.error.isEmpty()) {
       runOnUiThread([=, this] {
         MessageBoxWarning(QObject::tr("Update"),

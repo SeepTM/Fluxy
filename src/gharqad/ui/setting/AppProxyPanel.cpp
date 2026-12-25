@@ -1,4 +1,5 @@
 #include <nekobox/ui/setting/AppProxyPanel.h>
+#include <nekobox/ui/FluxRoutes.hpp>
 #include <nekobox/ui/StudioAppProxyVisual.hpp>
 #include <nekobox/ui/mainwindow.h>
 #include <nekobox/dataStore/Database.hpp>
@@ -196,7 +197,7 @@ void AppProxyPanel::updateSelectionStatus() {
     remove->setEnabled(editable && !list->selectedItems().isEmpty());
     start->setEnabled(state==Idle && !recovering() && !paths.isEmpty());
     restart->setEnabled(state==Active && !paths.isEmpty());
-    stop->setEnabled(recovering() || (state==Starting && !cancelStarting) || state==WaitingWorker || state==Active || state==StopPending);
+    stop->setEnabled(recovering() || (state==Starting && !cancelStarting) || state==WaitingWorker || state==Active || state==Guarded || state==StopPending);
 }
 void AppProxyPanel::setPhase(Phase p,const QString &message) {
     window->setProperty("fluxError",p==StopPending||(p==Idle&&!manualStop&&message!=tr("Не подключено")));
@@ -261,7 +262,10 @@ void AppProxyPanel::beginStart(int id,bool automatic) {
         tr("Будет запущен встроенный сетевой перехват для выбранных путей. Windows может запросить права администратора. "
            "Другие приложения не выбираются автоматически. Уже открытые подключения могут потребовать перезапуска приложения."),
         QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
-    manualStop=false;requestedProfile=id;
+    auto prefs=Configs::windowSettings->settings();auto plan=FluxRoutes::make(selection(),prefs);
+    if(plan.ports.size()>64||plan.ids.values().contains(-2)){setPhase(Idle,tr("Проверьте правила серверов. Допускается до 64 разных серверов."));return;}
+    FluxRoutes::publish(plan);
+    manualStop=false;requestedProfile=id;window->setProperty("fluxError",false);
     cancelStarting=false; restartPending=false; workerReportedStopped=false; stopMessage.clear();
     appliedSelection=selection();
     d->app_proxy_mode=true; elapsed.restart();
@@ -276,9 +280,14 @@ void AppProxyPanel::launchWorker() {
     if(!validateSelection()){ finishSession(status->text()); return; }
     closeWorkerHandle();
     token=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    auto prefs=Configs::windowSettings->settings();auto plan=FluxRoutes::make(selection(),prefs);
+    if(plan.ports!=FluxRoutes::current().ports){finishSession(tr("Изменены серверы приложений. Подключитесь заново."));return;}
+    auto raw=plan.data();
+    if(!writeFile(folder()+"/FluxySession.json",raw)){finishSession(tr("Не удалось сохранить маршруты сеанса."));return;}
     workerReportedStopped=false;
     const auto executable=QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
     QString args="--app-proxy-worker "+QString::number(QCoreApplication::applicationPid())+" "+token;
+    args+=" "+QString::fromLatin1(QCryptographicHash::hash(raw,QCryptographicHash::Sha256).toHex());
     auto path=executable.toStdWString(), argv=args.toStdWString(), dir=QDir::toNativeSeparators(folder()).toStdWString();
     SHELLEXECUTEINFOW info{};
     info.cbSize=sizeof(info); info.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC;
@@ -331,6 +340,10 @@ bool AppProxyPanel::signalStop(bool relaunch,const QString &message) {
 }
 void AppProxyPanel::requestRestart() {
     if(state!=Active || !validateSelection()) return;
+    auto prefs=Configs::windowSettings->settings();
+    if(FluxRoutes::make(selection(),prefs).ports!=FluxRoutes::current().ports){
+        Fluxy::toast(window,tr("Для смены серверов отключите и подключите приложения заново."));return;
+    }
     signalStop(true);
 }
 void AppProxyPanel::requestStop() {
@@ -346,8 +359,17 @@ void AppProxyPanel::requestStop() {
     }
     signalStop(false);
 }
+void AppProxyPanel::holdRoutes(){
+    if(state==Guarded)return;
+    const auto message=tr("Сервер недоступен. Перехват сохранён. Закройте приложения перед отключением.");
+    writeFile(folder()+"/FluxyHold.signal",token.toUtf8());
+    if(history.session.isValid()){collect(true);history.end(message);}
+    wasActive=false;window->setProperty("fluxError",true);
+    setPhase(Guarded,message);Fluxy::toast(window,message);MW_show_log(message);
+}
 void AppProxyPanel::backendStopped(){
     restartPending=false;
+    if(state==Active&&!manualStop&&!Configs::dataStore->prepare_exit&&!FluxRoutes::current().ports.isEmpty()){holdRoutes();return;}
     if(state==Starting){finishSession(tr("Профиль остановился до запуска перехвата."),false);return;}
     if(state==Active || state==WaitingWorker || state==StopPending || state==Stopping)
         signalStop(false,tr("Профиль остановился. Перехват отключён."));
@@ -370,6 +392,7 @@ void AppProxyPanel::tick(){
     const bool matching=msg["token"].toString()==token;
     const auto outcome=matching?msg["status"].toString():QString();
     const auto detail=matching?msg["detail"].toString():QString();
+    if(outcome=="guarded"&&(state==Active||state==WaitingWorker))holdRoutes();
     if(outcome=="active" && state==WaitingWorker && !workerExited()){
         setPhase(Active,tr("Подключено: встроенный прокси приложений активен. TUN и системный прокси выключены.")
                        +(detail.isEmpty()?QString():"\n"+detail));
@@ -410,7 +433,7 @@ void AppProxyPanel::tick(){
     }
 
     if(state==Active && Configs::dataStore->started_id<0){
-        signalStop(false,tr("Профиль остановился. Перехват отключён.")); return;
+        backendStopped();return;
     }
     if(state==WaitingWorker && elapsed.elapsed()>35000){
         signalStop(false,tr("Нет подтверждения запуска перехвата. Подключение отменено."));
@@ -535,6 +558,16 @@ bool AppProxyPanel::eventFilter(QObject*obj,QEvent*e){
 }
 void AppProxyPanel::collect(bool final){
     if(!token.isEmpty())history.ingest(token,Fluxy::readJson(folder()+"/FluxyTraffic.json"),final);
+    for(int i=0;i<list->count();++i){
+        auto *item=list->item(i);auto path=item->data(PathRole).toString();qint64 total=0;
+        if(!final&&history.previous==token&&!token.isEmpty())for(auto it=history.last.constBegin();it!=history.last.constEnd();++it){
+            auto name=QDir::fromNativeSeparators(it.key());
+            if(equalPath(name,path)||(item->data(FolderRole).toBool()&&insidePath(name,path))){
+                auto bytes=it.value().toArray();total+=bytes[0].toInteger()+bytes[1].toInteger();
+            }
+        }
+        item->setData(Qt::UserRole+3,total?QLocale().formattedDataSize(total,1):QString());
+    }
 }
 void AppProxyPanel::coreReady(){readyCore=true;}
 void AppProxyPanel::coreLost(){readyCore=false;if(busy())backendStopped();}
@@ -564,6 +597,7 @@ bool AppProxyPanel::nativeEventFilter(const QByteArray&,void *msg,qintptr*){
     return false;
 }
 void AppProxyPanel::recordTest(int id,int latency){
+    setProperty("fluxLastTest",QVariantList{id,latency,QDateTime::currentMSecsSinceEpoch()});
     history.append("ping",{Fluxy::History::time(),id,latency});history.save();
     if(state!=Active||id!=lastServer||manualStop)return;
     if(latency>0){failures=0;return;}
@@ -572,7 +606,10 @@ void AppProxyPanel::recordTest(int id,int latency){
        Configs::profileManager->GetProfile(backup) &&
        Configs::profileManager->GetGroup(Configs::profileManager->GetProfile(backup)->gid) &&
        !Configs::profileManager->GetGroup(Configs::profileManager->GetProfile(backup)->gid)->archive)
-        signalStop(false,tr("Сервер не ответил на три теста подряд."));
+    {
+        if(!FluxRoutes::current().ports.isEmpty())holdRoutes();
+        else signalStop(false,tr("Сервер не ответил на три теста подряд."));
+    }
 }
 void AppProxyPanel::smartTick(){
     if(Configs::dataStore->prepare_exit)return;
@@ -618,6 +655,7 @@ void AppProxyPanel::updateCompact(bool on){
         b->setStyleSheet(on?"padding:0px;text-align:center;min-height:36px;":"");
     }
     if(auto *brand=side->findChild<QLabel*>("studioBrand"))brand->setHidden(on);
+    if(auto *mark=side->findChild<QLabel*>("studioMark"))mark->setHidden(on);
 }
 namespace {bool applyBackdrop(QWidget*,bool,bool);}
 void AppProxyPanel::optionsSetup(){
@@ -629,6 +667,10 @@ void AppProxyPanel::optionsSetup(){
     }
     qApp->installNativeEventFilter(this);
     connect(window->findChild<QPushButton*>("fluxActions"),&QPushButton::clicked,this,[this]{options(window->property("fluxPage")=="servers"?1:2);});
+    connect(window->findChild<QPushButton*>("fluxMiniOpen"),&QPushButton::clicked,this,&AppProxyPanel::mini);
+    connect(window->findChild<QPushButton*>("fluxPets"),&QPushButton::clicked,this,&AppProxyPanel::petStudio);
+    connect(window->findChild<QPushButton*>("fluxTools"),&QPushButton::clicked,this,&AppProxyPanel::toolsDialog);
+    connect(findChild<QPushButton*>("fluxLibrary"),&QPushButton::clicked,this,&AppProxyPanel::library);
     connect(window->findChild<QPushButton*>("fluxStats"),&QPushButton::clicked,this,[this]{history.display(window);});
     connect(window->findChild<QPushButton*>("fluxOptions"),&QPushButton::clicked,this,[this]{options();});
     QTimer::singleShot(0,this,[this]{updateCompact(fluxPrefs().value("flux/compact",false).toBool());});
@@ -672,6 +714,10 @@ void AppProxyPanel::options(int tab){
     QColor color(prefs.value("flux/accent","#65e5bd").toString());
     auto *accent=new QPushButton(color.name());look->addRow("Акцент",accent);
     bool picked=false;
+    auto *presetColor=choice(look,"Палитра",{"Свой цвет","Mint","Lavender","Ocean","Rose","Sunset"});
+    connect(presetColor,&QComboBox::activated,&d,[&](int i){
+        if(i>0){color=QColor(QStringList{"","#65e5bd","#b6a4ff","#64bbff","#ff8eb6","#ffa16b"}.at(i));picked=true;accent->setText(color.name());}
+    });
     connect(accent,&QPushButton::clicked,&d,[&]{auto c=QColorDialog::getColor(color,&d,"Цвет Fluxy");if(c.isValid()){picked=true;color=c;accent->setText(c.name());}});
     auto *mica=check(look,"Mica в Windows 11, если поддерживается","mica");
     auto *compact=check(look,"Компактное окно и узкая боковая панель","compact");
@@ -709,7 +755,7 @@ void AppProxyPanel::options(int tab){
     for(auto path:selection())if(QFileInfo(path).isFile())trigger->addItem(QFileInfo(path).fileName(),path);
     trigger->setCurrentIndex(qMax(0,trigger->findData(prefs.value("flux/trigger"))));
     auto *primary=choice(autoPage,"Использовать");primary->addItem("Выберите сервер",-1);
-    note(autoPage,"Резерв включает тест раз в минуту. После трёх ошибок или потери перехвата возможна одна попытка. Windows может запросить права. Ручная остановка блокирует автоматику до следующего подключения или перезапуска.");
+    note(autoPage,"Резерв проверяется раз в минуту. При сбое — одна попытка. С отдельными серверами при потере ядра перехват сохраняется до ручного отключения. Ручная остановка отменяет автоматику до подключения или перезапуска.");
     auto *os=page("Windows");
     auto *shell=new QCheckBox("«Добавить в Fluxy» в меню EXE и ярлыков");shell->setChecked(shellEnabled());os->addRow(shell);
     auto *key=new QKeySequenceEdit(QKeySequence(prefs.value("flux/appsKey").toString()));key->setMaximumSequenceLength(1);key->setClearButtonEnabled(true);os->addRow("Прокси приложений",key);
@@ -769,6 +815,7 @@ void AppProxyPanel::options(int tab){
         if(newKey)window->RegisterHotkey(false);
         if(picked)window->findChild<QCheckBox*>("studioAccentToggle")->setChecked(false);
         qApp->setProperty("fluxMotion",motion->currentIndex());qApp->setProperty("fluxHoliday",holiday->isChecked());
+        if(auto *animal=dynamic_cast<StudioWindow::SidebarCat*>(window->findChild<QWidget*>("showySidebarCat")))animal->syncMotion();
         if(!motion->currentIndex()){
             for(auto *a:window->findChildren<QVariantAnimation*>("fluxMotion"))a->setCurrentTime(a->duration());
         }
@@ -777,8 +824,11 @@ void AppProxyPanel::options(int tab){
         d.accept();
         updateCompact(compact->isChecked());
         bool ok=applyBackdrop(window,mica->isChecked(),theme->currentIndex()==1);
+        Fluxy::fade(window,false);
         Configs::windowSettings->theme="Fluxy";Configs::windowSettings->Save();themeManager->ApplyTheme("Fluxy",true);
         Fluxy::toast(window,!ok&&mica->isChecked()?tr("Mica недоступна. Используется обычный фон."):tr("Настройки сохранены"));
     });
     d.exec();
 }
+
+#include "FluxExtras.inc"
