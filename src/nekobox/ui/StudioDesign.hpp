@@ -216,7 +216,7 @@ protected:
         p.setPen(QPen(QColor("#30363c"),1));p.drawLine(bounds.bottomLeft(),bounds.bottomRight());
         if(rx.size()<2){
             p.setPen(QColor("#9aa5ae"));
-            p.drawText(bounds,Qt::AlignCenter,QStringLiteral("Ожидание данных трафика"));
+            p.drawText(bounds,Qt::AlignCenter,QStringLiteral("Пока нет данных"));
             return;
         }
         qreal maxValue=1.0;for(auto v:rx)maxValue=qMax(maxValue,v);for(auto v:tx)maxValue=qMax(maxValue,v);
@@ -303,7 +303,7 @@ inline void updateSelectedServer(QMainWindow *window) {
         }
     }
     selected->setText(name.trimmed().isEmpty()?QStringLiteral("Сервер не выбран"):name);
-    if(!active && name.trimmed().isEmpty())setProtocol(window,QStringLiteral("Выберите профиль в разделе Серверы"));
+    if(!active && name.trimmed().isEmpty())setProtocol(window,QStringLiteral("Откройте раздел «Серверы»"));
     selected->setToolTip(selected->text());
 }
 inline void setProfileState(QMainWindow *window,bool connected) {
@@ -400,7 +400,7 @@ inline void navigate(QMainWindow *window,const QString &page) {
         if(title) title->setText(serverPage?QStringLiteral("Серверы"):page=="apps"?QStringLiteral("Приложения"):page=="routes"?QStringLiteral("Маршруты"):QStringLiteral("Журнал"));
         if(subtitle){
             subtitle->setVisible(page=="apps");
-            subtitle->setText(QStringLiteral("Только выбранные программы и папки с EXE. Для запуска нужны права администратора."));
+            subtitle->setText(QStringLiteral("Выберите программы, которые будут работать через прокси. Для подключения нужны права администратора."));
         }
     }
     const auto nav=window->findChildren<QPushButton*>();
@@ -516,7 +516,7 @@ inline bool applyMainWindow(QMainWindow *window) {
     left->setAlignment(Qt::AlignVCenter);
     auto *selected=label("studioSelectedProfile",QStringLiteral("Сервер не выбран"),connection);selected->setTextFormat(Qt::PlainText);left->addWidget(selected);
     running->setObjectName("label_running");running->setTextFormat(Qt::PlainText);left->addWidget(running);
-    auto *protocol=label("studioProtocol",QStringLiteral("Выберите профиль в разделе Серверы"),connection);left->addWidget(protocol);
+    auto *protocol=label("studioProtocol",QStringLiteral("Откройте раздел «Серверы»"),connection);left->addWidget(protocol);
     auto *choose=new QPushButton(QStringLiteral("Выбрать сервер"),connection);choose->setObjectName("studioLink");
     choose->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     QObject::connect(choose,&QPushButton::clicked,window,[window]{navigate(window,"servers");});

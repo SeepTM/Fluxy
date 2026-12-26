@@ -39,13 +39,13 @@ int main(int argc,char **argv){
     verify(StudioDesign::applyMainWindow(&w),"native mainwindow.ui successfully redesigned");
     verify(!StudioDesign::applyMainWindow(&w),"second layout apply safely rejected");
     auto *model=new QStandardItemModel(&w); model->setHorizontalHeaderLabels({"Type","Address","Name","Test","Traffic"});
-    model->appendRow({new QStandardItem("VLESS"),new QStandardItem("example.invalid"),new QStandardItem("Mock Profile"),new QStandardItem("Unknown"),new QStandardItem("0 B")});
+    model->appendRow({new QStandardItem("VLESS"),new QStandardItem("example.invalid"),new QStandardItem("Амстердам"),new QStandardItem("42 мс"),new QStandardItem("0 B")});
     ui.proxyListTable->setModel(model);ui.proxyListTable->setSelectionBehavior(QAbstractItemView::SelectRows);ui.proxyListTable->selectRow(0);
     auto *panel=new QWidget(&w);auto v=StudioDesign::buildAppProxyPanel(panel);
     auto *page=new QScrollArea(&w);page->setObjectName("studioAppPage");page->setWidgetResizable(true);page->setWidget(panel);ui.stats_widget->addTab(page,"Applications");
     StudioDesign::syncAppSummary(&w,panel);
-    auto *item=new QListWidgetItem(v.list);item->setText("Mock.exe");item->setData(Qt::UserRole,"C:/Mock/Mock.exe");item->setData(Qt::UserRole+1,false);
-    auto *folder=new QListWidgetItem(v.list);folder->setText("Mock folder");folder->setData(Qt::UserRole,"C:/Mock/Other");folder->setData(Qt::UserRole+1,true);
+    auto *item=new QListWidgetItem(v.list);item->setText("Firefox.exe");item->setData(Qt::UserRole,"C:/Program Files/Mozilla Firefox/Firefox.exe");item->setData(Qt::UserRole+1,false);
+    auto *folder=new QListWidgetItem(v.list);folder->setText("Telegram Desktop");folder->setData(Qt::UserRole,"D:/Apps/Telegram Desktop");folder->setData(Qt::UserRole+1,true);
     w.resize(1080,790);w.show();app.processEvents();
     auto *stack=w.findChild<QStackedWidget*>("studioPages");auto *summary=w.findChild<QLabel*>("studioAppSummary");auto *selected=w.findChild<QLabel*>("studioSelectedProfile");auto *primary=w.findChild<QPushButton*>("studioConnect");
     auto getNav=[&](const QString& name){for(auto *b:w.findChildren<QPushButton*>())if(b->property("studioPage").toString()==name)return b;return static_cast<QPushButton*>(nullptr);};
@@ -86,7 +86,7 @@ int main(int argc,char **argv){
     });
     Fluxy::petDialog(&w,pet,prefs,[]{});
     verify(Fluxy::petName(6)=="Бамбук"&&pet->currentIndex()==6,"cards saved");
-    Fluxy::Mini mini(&w);mini.server->setText("Mock Profile");mini.ping->setText("42 мс");mini.speed->setText("↓ 3 МБ/с  ↑ 12 КБ/с");mini.toggle->setText("Подключить приложения");mini.show();wait();
+    Fluxy::Mini mini(&w);mini.server->setText("Амстердам");mini.ping->setText("42 мс");mini.speed->setText("↓ 3 МБ/с  ↑ 12 КБ/с");mini.toggle->setText("Подключить приложения");mini.show();wait();
     mini.grab().save(base+"mini.png");mini.hide();
     verify(Fluxy::category("C:/Steam/f.exe")=="Игры"&&Fluxy::category("firefox.exe")=="Браузеры","categories");
     verify(!Fluxy::release({{"tag_name","v5.11.29"}},"5.11.28.7").isEmpty()&&Fluxy::release({{"tag_name","v9.1/../../x"}},"5.11.28.7").isEmpty(),"release allowlist");

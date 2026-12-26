@@ -5,7 +5,7 @@
 ## Клиент
 
 ```powershell
-git clone --branch v5.11.28.9 --recurse-submodules https://github.com/SeepTM/Fluxy.git
+git clone --branch v5.11.28.10 --recurse-submodules https://github.com/SeepTM/Fluxy.git
 Set-Location Fluxy
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_GO_PARTS=OFF -DSKIP_UPDATER=ON -DSKIP_LEVELDB=OFF -DMIGRATE_LMDB=OFF -DUSE_HOTKEYS=ON
 cmake --build build --target nekobox --parallel 4

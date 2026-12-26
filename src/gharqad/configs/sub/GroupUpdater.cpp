@@ -2152,7 +2152,7 @@ void GroupUpdater::Update(
       if (endpoint.scheme() != "https" || endpoint.port(443) != 443 ||
           !endpoint.userInfo().isEmpty() || endpoint.host() != "api.buzzz.ink" ||
           !endpoint.path().startsWith("/api/sub/"))
-        return subscriptionError(QObject::tr("Скопируйте ссылку подписки с главной страницы Buzz VPN."));
+        return subscriptionError(QObject::tr("Скопируйте прямую ссылку на подписку в личном кабинете провайдера."));
       const auto id = buzzInstallationId();
       if (id.isEmpty())
         return subscriptionError(QObject::tr("Не удалось прочитать или сохранить ID установки рядом с Fluxy.exe."));
@@ -2170,7 +2170,7 @@ void GroupUpdater::Update(
     if (reply.error)
       return subscriptionError(QObject::tr("Ошибка сети при загрузке подписки. Серверы сохранены."));
     if (buzz && reply.status_code >= 300 && reply.status_code < 400)
-      return subscriptionError(QObject::tr("Buzz VPN вернул страницу кабинета. Проверьте подписку и лимит устройств."));
+        return subscriptionError(QObject::tr("Сервер перенаправил запрос. Проверьте срок действия подписки и лимит устройств."));
     if (reply.status_code < 200 || reply.status_code >= 300)
       return subscriptionError(QObject::tr("Подписка недоступна (HTTP %1). Серверы сохранены.").arg(reply.status_code));
     Configs_network::HTTPResponse resp{{}, QByteArray::fromStdString(reply.text),
@@ -2178,7 +2178,7 @@ void GroupUpdater::Update(
     const auto prefix = resp.data.trimmed().left(512).toLower();
     if (prefix.isEmpty() || prefix.contains("<!doctype html") || prefix.contains("<html") ||
         NetworkRequestHelper::GetHeader(resp.header, "Content-Type").startsWith("text/html", Qt::CaseInsensitive))
-      return subscriptionError(QObject::tr("Вместо узлов получена веб-страница или пустой ответ. Нужна прямая ссылка подписки для клиента."));
+      return subscriptionError(QObject::tr("Сервер вернул веб-страницу или пустой ответ. Проверьте, что вы скопировали прямую ссылку на подписку."));
 
     content = resp.data;
     sub_user_info =

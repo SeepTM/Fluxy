@@ -1252,13 +1252,13 @@ MainWindow::MainWindow(QWidget *parent)
     connect(addLink, &QAction::triggered, this, [this] {
       CHECK_SETTINGS_ACCESS_W
       const auto link = QInputDialog::getText(this, tr("Новая подписка"),
-          tr("Вставьте ссылку подписки (https://…).\nДля Buzz VPN будет использован ID этой установки Fluxy."),
+          tr("Вставьте ссылку на подписку.\nНекоторые провайдеры запрашивают идентификатор установки Fluxy."),
           QLineEdit::PasswordEchoOnEdit).trimmed();
       if (link.isEmpty()) return;
       const QUrl url(link, QUrl::StrictMode);
       if (!url.isValid() || url.host().isEmpty() ||
           (url.scheme() != "https" && url.scheme() != "http")) {
-        Fluxy::toast(this, tr("Нужна ссылка подписки HTTP или HTTPS."));
+        Fluxy::toast(this, tr("Ссылка должна начинаться с https:// или http:// и содержать адрес сервера."));
         return;
       }
       Subscription::groupUpdater->AsyncUpdate(post_update_job, url.toString(QUrl::FullyEncoded),
