@@ -1247,6 +1247,26 @@ MainWindow::MainWindow(QWidget *parent)
   ui->url_test_button->setMenu(ui->menuTest);
   ui->toolButton_update->setMenu(ui->fetch_tool);
   if(auto *menu=findChild<QMenu *>("studioSubscriptions")){
+    auto *addLink = new QAction(tr("Добавить по ссылке…"), menu);
+    menu->insertAction(menu->actions().value(0), addLink);
+    connect(addLink, &QAction::triggered, this, [this] {
+      CHECK_SETTINGS_ACCESS_W
+      const auto link = QInputDialog::getText(this, tr("Новая подписка"),
+          tr("Вставьте ссылку подписки (https://…).\nДля Buzz VPN будет использован ID этой установки Fluxy."),
+          QLineEdit::PasswordEchoOnEdit).trimmed();
+      if (link.isEmpty()) return;
+      const QUrl url(link, QUrl::StrictMode);
+      if (!url.isValid() || url.host().isEmpty() ||
+          (url.scheme() != "https" && url.scheme() != "http")) {
+        Fluxy::toast(this, tr("Нужна ссылка подписки HTTP или HTTPS."));
+        return;
+      }
+      Subscription::groupUpdater->AsyncUpdate(post_update_job, url.toString(QUrl::FullyEncoded),
+          [](bool *ok, bool *create, const QString &) {
+            *ok = *create = true;
+            return QString{};
+          });
+    });
     auto *update=menu->addAction(QStringLiteral("Обновить подписку группы"));
     connect(update,&QAction::triggered,ui->menu_update_subscription,&QAction::trigger);
     connect(menu,&QMenu::aboutToShow,this,[this,update]{
@@ -2479,6 +2499,12 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
       this->refresh_groups();
     }
   } else if (sender == "SubUpdater") {
+    if (info.startsWith("subscription-error:")) {
+#ifdef Q_OS_WIN
+      Fluxy::toast(this, info.section(':', 1));
+#endif
+      return;
+    }
     if (info.startsWith("finish")) {
       refresh_proxy_list();
       if (info.contains("dingyue")) {
@@ -2486,6 +2512,14 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
       } else {
         show_log_impl(tr("Imported %1 profile(s)")
                           .arg(Configs::dataStore->imported_count));
+      }
+    } else if (info.startsWith("select-group:")) {
+      const int gid = info.section(':', 1).toInt();
+      if (const auto group = Configs::profileManager->GetGroup(gid)) {
+        ui->tabWidget->setCurrentIndex(groupId2TabIndex(gid));
+#ifdef Q_OS_WIN
+        Fluxy::toast(this, tr("Серверов в подписке: %1").arg(group->profiles.size()));
+#endif
       }
     } else if (info == "NewGroup") {
       refresh_groups();
