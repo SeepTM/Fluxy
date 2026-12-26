@@ -1,6 +1,6 @@
 # nekobox-tui
 
-A keyboard/mouse-driven terminal front-end for NekoBox. It is a drop-in
+A keyboard/mouse-driven terminal front-end for Fluxy. It is a drop-in
 companion for the Qt GUI: it reads and writes the **same configuration
 directory** (`profiles/`, `groups/`, `beans/`, `route_profiles/`,
 `nekobox.cfg`, `default_route_profile.cfg`, `window.ini`) in the GUI's own

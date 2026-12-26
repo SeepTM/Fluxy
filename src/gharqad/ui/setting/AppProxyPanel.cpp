@@ -105,7 +105,7 @@ AppProxyPanel::AppProxyPanel(MainWindow *w): QWidget(w), window(w),history(QFile
         auto path=QFileDialog::getExistingDirectory(this,tr("Выбор папки приложения"),{},QFileDialog::ShowDirsOnly);
         if(path.isEmpty()) return;
         if(!insertSelection(path,true)) {
-            QMessageBox::warning(this,tr("Прокси приложений"),tr("Выбери отдельную папку программы, а не корень диска, системную папку или папку NekoBox. Возможно, папка уже добавлена."));
+            QMessageBox::warning(this,tr("Прокси приложений"),tr("Выберите папку программы. Нельзя добавить корень диска, системную папку, папку Fluxy или уже выбранную папку."));
             return;
         }
         if(!writeSelection()) QMessageBox::warning(this,tr("Прокси приложений"),tr("Не удалось сохранить список."));
@@ -382,7 +382,7 @@ void AppProxyPanel::tick(){
             if(cancelStarting) finishSession(tr("Подключение отменено."));
             else launchWorker();
         }else if(elapsed.elapsed()>20000){
-            finishSession(cancelStarting?tr("Подключение отменено."):tr("Локальный SOCKS5 не запустился. Проверь выбранный профиль в журнале NekoBox."));
+            finishSession(cancelStarting?tr("Подключение отменено."):tr("Локальный SOCKS5 не запустился. Проверьте выбранный профиль в журнале Fluxy."));
         }
         return;
     }
@@ -824,7 +824,6 @@ void AppProxyPanel::options(int tab){
         d.accept();
         updateCompact(compact->isChecked());
         bool ok=applyBackdrop(window,mica->isChecked(),theme->currentIndex()==1);
-        Fluxy::fade(window,false);
         Configs::windowSettings->theme="Fluxy";Configs::windowSettings->Save();themeManager->ApplyTheme("Fluxy",true);
         Fluxy::toast(window,!ok&&mica->isChecked()?tr("Mica недоступна. Используется обычный фон."):tr("Настройки сохранены"));
     });

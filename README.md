@@ -3,7 +3,7 @@
 <p align="center"><strong>Прокси для отдельных приложений Windows</strong></p>
 
 <p align="center">
-  <a href="https://github.com/SeepTM/Fluxy/releases/download/v5.11.28.11/Fluxy-5.11.28.11-Windows-x64.zip"><img alt="Скачать для Windows x64" src="https://img.shields.io/badge/Скачать-Windows_x64-65e5bd?style=for-the-badge&labelColor=20272d"></a>
+  <a href="https://github.com/SeepTM/Fluxy/releases/download/v5.11.28.12/Fluxy-5.11.28.12-Windows-x64.zip"><img alt="Скачать для Windows x64" src="https://img.shields.io/badge/Скачать-Windows_x64-65e5bd?style=for-the-badge&labelColor=20272d"></a>
 </p>
 <p align="center">
   <a href="#start">Первый запуск</a> · <a href="#subscriptions">Подписки</a> · <a href="#update">Обновление</a> · <a href="https://github.com/SeepTM/Fluxy/releases">Все версии</a>
@@ -18,7 +18,7 @@ Fluxy позволяет подключить браузер и мессендж
 
 Вам понадобится свой сервер или ссылка на подписку. Для режима «Приложения» отключите TUN, системный прокси и System DNS.
 
-1. [Скачайте архив для Windows x64](https://github.com/SeepTM/Fluxy/releases/download/v5.11.28.11/Fluxy-5.11.28.11-Windows-x64.zip), распакуйте его целиком и откройте `Fluxy.exe`.
+1. [Скачайте архив для Windows x64](https://github.com/SeepTM/Fluxy/releases/download/v5.11.28.12/Fluxy-5.11.28.12-Windows-x64.zip), распакуйте его целиком и откройте `Fluxy.exe`.
 2. В разделе **Серверы** добавьте профиль или [подписку](#subscriptions) и выберите сервер.
 3. Откройте **Приложения → + Процесс** и выберите запущенную программу. Можно также перетащить в окно файл `.exe` или ярлык.
 4. Нажмите **Подключить**. Windows запросит права администратора для запуска драйвера WinDivert.
@@ -95,4 +95,4 @@ Fluxy читает текстовые и Base64-подписки. Из конф�
 
 [Сборка и тесты](docs/BUILD.md) · [Сообщить об ошибке](https://github.com/SeepTM/Fluxy/issues/new) · [Лицензия GPL v3](LICENSE) · [Сторонние компоненты](NOTICE.md)
 
-Fluxy — независимый форк [NekoBox](https://github.com/qr243vbi/nekobox/tree/6f2c5823d5c2d330eb097110a1e12f7696256ead). Спасибо qr243vbi и участникам исходного проекта.
+Fluxy основан на [проекте qr243vbi](https://github.com/qr243vbi/nekobox/tree/6f2c5823d5c2d330eb097110a1e12f7696256ead). Спасибо автору и участникам за их работу.

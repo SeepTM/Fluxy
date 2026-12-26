@@ -24,7 +24,7 @@ void UrlScheme_RegisterIfNeeded() {
         if (reg.value("shell/open/command/Default", "").toString() == desired){
             continue;
         }
-        reg.setValue("Default", "URL:NekoBox Protocol");
+        reg.setValue("Default", "URL:Fluxy Protocol");
         reg.setValue("URL Protocol", "");
         reg.setValue("shell/open/command/Default", desired);
         reg.sync();

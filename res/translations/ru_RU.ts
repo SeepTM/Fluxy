@@ -277,8 +277,8 @@
     </message>
     <message>
         <location filename="../../src/nekobox/ui/setting/dialog_basic_settings.ui" line="986" />
-        <source>Use Unix Domain Socket for communication between nekobox and nekobox_core</source>
-        <translation>Использовать Unix Domain Socket для связи между nekobox и nekobox_core</translation>
+        <source>Use Unix Domain Socket for communication between Fluxy and Fluxy Core</source>
+        <translation>Использовать сокет Unix для связи Fluxy с сетевым ядром</translation>
     </message>
     <message>
         <location filename="../../src/nekobox/ui/setting/dialog_basic_settings.ui" line="989" />
@@ -308,11 +308,11 @@
         <source>leveldb — 2011 — embedded persistent LSM-tree key–value store — Google
 JSON — 2001 — lightweight text format for exchanging structured data (objects, arrays, primitives) — Douglas Crockford
 INI — early 1980s — simple plain‑text config format with sections and key=value pairs — Microsoft
-binary — 2026 — arbitrary byte-values format for NekoBox settings used as leveldb values or standalone files — qr243vbi</source>
+binary — 2026 — arbitrary byte-values format for Fluxy settings used as leveldb values or standalone files — qr243vbi</source>
         <translation type="unfinished">leveldb — 2011 — встроенное постоянное хранилище ключей и значений LSM-дерева — Google
 JSON — 2001 — облегченный текстовый формат для обмена структурированными данными (объектами, массивами, примитивами) — Дуглас Крокфорд
 INI — начало 1980-х — простой текстовый формат конфигурации с разделами и парами ключ=значение — Microsoft
-двоичный — 2026 — произвольный формат байтовых значений для настроек NekoBox, используемых в виде значений leveldb или отдельных файлов — qr243vbi</translation>
+двоичный — 2026 — формат настроек Fluxy для хранения в LevelDB или отдельных файлах — qr243vbi</translation>
     </message>
     <message>
         <location filename="../../src/nekobox/ui/setting/dialog_basic_settings.ui" line="1396" />
@@ -680,7 +680,7 @@ INI — начало 1980-х — простой текстовый формат 
     <message>
         <location filename="../../src/nekobox/ui/setting/dialog_basic_settings.ui" line="1179" />
         <source>Always Start as Standard User</source>
-        <translation>Всегда запускать NekoBox от имени обычного пользователя</translation>
+        <translation>Всегда запускать Fluxy от имени обычного пользователя</translation>
     </message>
     <message>
         <location filename="../../src/nekobox/ui/setting/dialog_basic_settings.ui" line="1176" />
@@ -3602,7 +3602,7 @@ https://matsuridayo.github.io/n-configuration/#vpn-tun</translation>
     <message>
         <location filename="../../src/nekobox/ui/mainwindow.ui" line="66" />
         <source>Box</source>
-        <translation>NekoBox</translation>
+        <translation>Fluxy</translation>
     </message>
     <message>
         <location filename="../../src/nekobox/ui/mainwindow.ui" line="182" />

@@ -860,7 +860,6 @@ MainWindow::MainWindow(QWidget *parent)
     software_name = MainWindowState::displayName(
         Configs::windowSettings->program_name,
         globalSettings.value("program_name", "Fluxy").toString());
-    if(software_name=="NekoBox"||software_name=="ShowyBox")software_name="Fluxy";
     software_core_name =
         globalSettings.value("program_core_name", "sing-box").toString();
   }
@@ -1223,7 +1222,7 @@ MainWindow::MainWindow(QWidget *parent)
     auto dashboardDir = QDir(appDataPath + "/dashboard");
 
     if (!dashboardDir.exists("index.html")) {
-      if (auto dashFile = QFile(":/nekobox/dashboard-notice.html");
+      if (auto dashFile = QFile(":/systray/dashboard-notice.html");
           dashFile.exists() && dashFile.open(QIODevice::ReadOnly)) {
         auto data = dashFile.readAll();
         if (auto dest = QFile(dashboardDir.filePath("index.html"));

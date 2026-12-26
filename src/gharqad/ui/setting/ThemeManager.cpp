@@ -69,6 +69,8 @@ void ThemeManager::ApplyTheme(const QString &theme, bool force) {
     if(isStudio&&Configs::windowSettings&&!Configs::windowSettings->settings().value("showybox/windowsAccent",false).toBool()){
         QColor custom(Configs::windowSettings->settings().value("flux/accent").toString());if(custom.isValid())accent=custom;
     }
+    for(auto *w:QApplication::topLevelWidgets())Fluxy::clearTransitions(w);
+    qApp->setProperty("fluxAccent",isStudio?QVariant(accent):QVariant());
     if(studio(current_theme) && !isStudio) qApp->setPalette(originalPalette);
     if(isStudio){
         if(qApp->style()->name().compare("Fusion",Qt::CaseInsensitive)!=0) qApp->setStyle(QStyleFactory::create("Fusion"));

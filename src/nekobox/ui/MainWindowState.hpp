@@ -14,8 +14,8 @@ namespace MainWindowState {
 inline QString displayName(QString configured, QString fallback = {}) {
     QString name = configured.trimmed();
     if (name.isEmpty()) name = fallback.trimmed();
-    const QStringList legacyNames{"", "nekobox", "nyamebox", "iblis", "nekoray", "qr243vbi"};
-    return legacyNames.contains(name.toLower()) ? QStringLiteral("NekoBox") : name;
+    const QStringList legacyNames{"", "nekobox", "nyamebox", "iblis", "nekoray", "qr243vbi", "showybox", "fluxy"};
+    return legacyNames.contains(name.toLower()) ? QStringLiteral("Fluxy") : name;
 }
 
 inline void restoreSplitter(QSplitter *splitter, const QByteArray &state) {

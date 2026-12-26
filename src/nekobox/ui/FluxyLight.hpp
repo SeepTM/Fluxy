@@ -1,4 +1,5 @@
 #pragma once
+#include "StudioAccent.hpp"
 #include <QPalette>
 #include <QRegularExpression>
 namespace Fluxy {
@@ -24,14 +25,17 @@ inline QString lightSheet(QString css,QColor accent){
  out+=QStringLiteral(R"(
  QWidget {color:#192d37;}
  QFrame#studioSidebar,QFrame#studioConnectionCard,QFrame#studioSettingsCard,QFrame#studioNetworkInfo,QFrame#studioModeBar,QListWidget,QTableView,QTreeView,QLineEdit,QComboBox {background:#ffffff;color:#182b34;}
- QPushButton#studioNav[studioNavActive="true"],QPushButton#studioNav:hover,QPushButton#studioNav:pressed {background:#d7eee9;color:#14332b;}
+  QPushButton#studioNav[studioNavActive="true"],QPushButton#studioNav:hover,QPushButton#studioNav:pressed {background:%3;color:#182b34;}
+  QPushButton#studioNav:focus {border-color:%4;}
  QFrame#studioModeBar QPushButton:checked,QPushButton#studioConnect,QPushButton#appProxyPrimary,QPushButton#studioServerConnect {background:%1;color:%2;}
- QCheckBox:checked,QLabel#studioMark,QLabel#studioTrafficDown,QLabel#studioStatus {color:#166553;}
- QPushButton#studioLink,QFrame#studioConnectionCard QPushButton#studioLink {color:#13604f;}
- QPushButton#studioLink:hover {background:#d7eee9;}
+  QCheckBox:checked,QLabel#studioMark,QLabel#studioTrafficDown,QLabel#studioStatus {color:%4;}
+  QPushButton#studioLink,QFrame#studioConnectionCard QPushButton#studioLink {color:%4;}
+  QPushButton#studioLink:hover {background:%3;}
  QHeaderView::section,QMenu,QTabWidget::pane {background:#edf3f7;color:#152631;}
  QLabel#studioBrand,QLabel#studioSection,QLabel#studioPageTitle,QLabel#studioWorkspaceTitle {color:#182d37;}
- )").arg(accent.name(),accent.lightness()>130?"#142f2b":"#ffffff");
+  )").arg(accent.name(),StudioAccent::accessibleForeground(accent).name(),
+          StudioAccent::composite(accent,Qt::white,0.20).name(),
+          StudioAccent::ensureContrast(accent,QColor("#edf2f5"),4.5).name());
  return out;
 }
 }

@@ -1,4 +1,4 @@
-//! `nekobox-tui` — Terminal UI for NekoBox.
+//! `nekobox-tui` — Terminal UI for Fluxy.
 //!
 //! A keyboard-driven terminal interface for managing proxy profiles,
 //! groups, routing rules, and core control — drop-in compatible with the
@@ -78,7 +78,7 @@ mod cli {
     use clap::Parser;
 
     #[derive(Parser, Debug)]
-    #[command(version, about = "NekoBox TUI — terminal proxy manager")]
+    #[command(version, about = "Fluxy TUI — terminal proxy manager")]
     pub struct Args {
         /// Core RPC port (default: from nekobox.cfg, else 19810)
         #[arg(long, env = "NEKOBOX_CORE_PORT")]

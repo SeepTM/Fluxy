@@ -18,18 +18,52 @@ inline QVariantAnimation* tween(QObject* owner,const QVariant &from,const QVaria
  auto *a=new QVariantAnimation(owner);a->setObjectName("fluxMotion");a->setStartValue(from);a->setEndValue(to);a->setDuration(motion()==1?150:220);a->setEasingCurve(QEasingCurve::OutCubic);
  QObject::connect(a,&QVariantAnimation::valueChanged,owner,fn);a->start(QAbstractAnimation::DeleteWhenStopped);return a;
 }
+inline void discardTransition(QWidget *layer){
+ layer->hide();
+ layer->setObjectName({});
+ if(auto *a=layer->findChild<QVariantAnimation*>("fluxMotion"))a->stop();
+ layer->deleteLater();
+}
+inline void clearTransitions(QWidget *root){
+ for(auto *layer:root->findChildren<QWidget*>(QRegularExpression("^flux(PageFade|Highlight)$")))
+  discardTransition(layer);
+}
 inline void fade(QWidget*w,bool slide=true){
+ if(auto *old=w->findChild<QWidget*>("fluxPageFade",Qt::FindDirectChildrenOnly))discardTransition(old);
  if(!animate(w))return;
- auto *mask=new QLabel(w);mask->setAttribute(Qt::WA_TransparentForMouseEvents);mask->resize(w->size());mask->setPixmap(w->grab());mask->setScaledContents(true);
+ auto image=w->grab();
+ auto *mask=new QLabel(w);mask->setObjectName("fluxPageFade");mask->setAttribute(Qt::WA_TransparentForMouseEvents);mask->resize(w->size());mask->setPixmap(image);mask->setScaledContents(true);
  auto *fx=new QGraphicsOpacityEffect(mask);mask->setGraphicsEffect(fx);mask->show();mask->raise();
  auto *a=tween(mask,1.,0.,[=](QVariant v){fx->setOpacity(v.toReal());if(slide)mask->move(-qRound((1-v.toReal())*(motion()==1?4:8)),0);});
  QObject::connect(a,&QVariantAnimation::finished,mask,&QObject::deleteLater);
 }
+class Highlight final:public QWidget {
+public:
+ explicit Highlight(QWidget *parent):QWidget(parent){
+  setObjectName("fluxHighlight");setAttribute(Qt::WA_TransparentForMouseEvents);
+ }
+ void paintEvent(QPaintEvent*)override{
+  QColor color=qApp->property("fluxAccent").value<QColor>();
+  if(!color.isValid())color=qApp->palette().color(QPalette::Link);
+  color.setAlpha(qRound(60*(1-progress)));
+  QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(color);
+  p.drawRoundedRect(rect(),8,8);
+ }
+ qreal progress=0;
+};
 inline void moveHighlight(QPushButton*b){
  auto *parent=b->parentWidget();auto target=b->geometry();auto prev=parent->property("fluxPrev").toRect();parent->setProperty("fluxPrev",target);
+ if(auto *old=parent->findChild<QWidget*>("fluxHighlight",Qt::FindDirectChildrenOnly)){
+  prev=old->geometry();discardTransition(old);
+ }
  if(!animate(b)||prev==target||!prev.isValid())return;
- auto *band=new QLabel(parent);band->setAttribute(Qt::WA_TransparentForMouseEvents);band->setStyleSheet("background:rgba(78,213,167,65);border-radius:8px;");band->setGeometry(prev);band->show();band->raise();
- auto *a=tween(band,prev,target,[band](QVariant v){band->setGeometry(v.toRect());});
+ auto *band=new Highlight(parent);band->setGeometry(prev);band->show();band->raise();
+ auto *a=tween(band,0.,1.,[band,prev,target](QVariant v){
+  band->progress=v.toReal();
+  band->setGeometry(QRectF(QPointF(prev.topLeft())*(1-band->progress)+QPointF(target.topLeft())*band->progress,
+                           QSizeF(prev.size())*(1-band->progress)+QSizeF(target.size())*band->progress).toRect());
+  band->update();
+ });
  QObject::connect(a,&QVariantAnimation::finished,band,&QObject::deleteLater);
 }
 inline void toast(QWidget*w,QString text){

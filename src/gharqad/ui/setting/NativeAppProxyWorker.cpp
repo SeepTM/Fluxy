@@ -1012,7 +1012,7 @@ int nativeAppProxyWorkerMain(int argc,char **argv){
     HANDLE parentHandle=OpenProcess(SYNCHRONIZE,FALSE,parent);
     if(!parentHandle){status.write("error","Parent process is no longer available.");return 1;}
     if(imagePath(parent)!=cleanCanonical(QCoreApplication::applicationFilePath())){
-        CloseHandle(parentHandle);status.write("error","Parent process does not belong to this NekoBox installation.");return 1;
+        CloseHandle(parentHandle);status.write("error","Parent process does not belong to this Fluxy installation.");return 1;
     }
     // One interception session per installation. This has no effect on other VPNs.
     QString mx="Local\\NekoBox-native-app-proxy-"+QString::fromLatin1(
@@ -1050,7 +1050,7 @@ int nativeAppProxyWorkerMain(int argc,char **argv){
             Socket probe=ownerReady?connectLocal(SocksPort):Socket();
             bool socksReady=probe && socksGreeting(probe.s);
             probe.reset();
-            if(!socksReady){status.write("error","NekoBox SOCKS5 on 127.0.0.1:20868 is unavailable.");result=1;}
+            if(!socksReady){status.write("error","Fluxy SOCKS5 on 127.0.0.1:20868 is unavailable.");result=1;}
             else if(status.stopRequested() || WaitForSingleObject(parentHandle,0)!=WAIT_TIMEOUT){
                 status.write("stopped","Activation cancelled.");
             }else if(!engine.start(dir,reason)){

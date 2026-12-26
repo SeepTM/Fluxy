@@ -70,6 +70,24 @@ void signal_handler(int signum) {
   }
 }
 
+// Older language packs still contain the previous product name.
+class FluxyTranslator final : public QTranslator {
+public:
+  QString translate(const char *context, const char *source, const char *comment, int n) const override {
+    auto text = QTranslator::translate(context, source, comment, n);
+    if (text.isNull() && source && QByteArrayView(source).contains("Fluxy")) {
+      auto previous = QByteArray(source);
+      previous.replace("Fluxy and Fluxy Core", "nekobox and nekobox_core");
+      previous.replace("Fluxy settings", "NekoBox settings");
+      if (previous != source) text = QTranslator::translate(context, previous.constData(), comment, n);
+    }
+    if (text.contains("nekobox", Qt::CaseInsensitive) && !text.contains("://")) {
+      text.replace("nekobox_core", "Fluxy Core", Qt::CaseInsensitive);
+      text.replace("nekobox", "Fluxy", Qt::CaseInsensitive);
+    }
+    return text;
+  }
+};
 QTranslator *trans = nullptr;
 // QTranslator* trans_qt = nullptr;
 
@@ -200,7 +218,7 @@ static void loadTranslate(QString locale) {
   //
 
   // QLocale().name();
-  trans = new QTranslator;
+  trans = new FluxyTranslator;
   //   trans_qt = new QTranslator;
   QLocale::setDefault(QLocale(locale));
   //
@@ -281,7 +299,7 @@ int main(int argc, char **argv) {
     LogFile::installQtMessageHandler();
     MW_show_log = [](const QString &log) { LogFile::append(log); };
     // no version yet: dynamic builds read it when the main window starts
-    LogFile::append("---- NekoBox starting: " + software_path);
+    LogFile::append("---- Fluxy starting: " + software_path);
   }
 
   QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);

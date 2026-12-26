@@ -108,8 +108,19 @@ int main(int argc,char **argv){
         w.grab().save(base+name+QString::number(size.width())+".png");
       }
     }
+    app.setProperty("fluxAccent",QColor("#e53340"));
+    nav("home");nav("servers");nav("apps");
+    auto bands=w.findChildren<QWidget*>("fluxHighlight");
+    verify(bands.size()==1 && w.findChildren<QWidget*>("fluxPageFade").size()==1,"rapid navigation replaces previous transitions");
+    if(!bands.isEmpty()){
+        auto pixel=[&]{auto image=bands.first()->grab().toImage();return image.pixelColor(image.rect().center());};
+        auto red=pixel();app.setProperty("fluxAccent",QColor("#3456ed"));auto blue=pixel();
+        verify(red.red()>red.green()&&blue.blue()>blue.green(),"highlight follows current accent while moving");
+    }
+    Fluxy::clearTransitions(&w);wait();
+    verify(!w.findChild<QWidget*>("fluxHighlight")&&!w.findChild<QWidget*>("fluxPageFade"),"theme change clears animation layers");
     app.setProperty("fluxMotion",0);
-    nav("apps");verify(!w.findChild<QVariantAnimation*>("fluxMotion"),"instant nav");
+    nav("home");nav("apps");verify(!w.findChild<QVariantAnimation*>("fluxMotion"),"instant nav");
     auto color=QColor("#65e5bd");app.setPalette(Fluxy::lightPalette(color));app.setStyleSheet(Fluxy::lightSheet(app.styleSheet(),color));
     for(auto *b:w.findChildren<QPushButton*>("studioNav"))b->setIcon(StudioDesign::navigationIcon(b->property("studioPage").toString()));
     nav("home");wait();w.grab().save(base+"light.png");

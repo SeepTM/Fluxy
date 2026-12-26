@@ -2,7 +2,7 @@
 name = "nui"
 version = "0.1.0"
 edition = "2021"
-description = "ratatui front-end for NekoBox"
+description = "ratatui front-end for Fluxy"
 license = "GPL-3.0-only"
 [[bin]]
 name = "nekobox-tui"

@@ -2267,7 +2267,7 @@ impl App {
     fn show_about(&mut self) {
         let body = format!(
             "nekobox-tui {}\n\n\
-             Terminal front-end for NekoBox, sharing the Qt GUI's\n\
+             Terminal front-end for Fluxy, sharing the Qt GUI's\n\
              configuration directory and nekobox_core RPC.\n\n\
              Licensed under GPL-3.0-only.\n\n\
              Config directory: {}",

@@ -14,8 +14,8 @@ generate_product_version(
         NAME "Fluxy"
         ORIGINAL_FILENAME "Fluxy.exe"
         BUNDLE "Fluxy"
-        COMPANY_NAME "NekoBox contributors"
-        COMPANY_COPYRIGHT "nekobox"
+        COMPANY_NAME "Fluxy contributors"
+        COMPANY_COPYRIGHT "Fluxy and upstream contributors"
         FILE_DESCRIPTION "Fluxy proxy client"
         VERSION_MAJOR ${PROJECT_VERSION_MAJOR}
         VERSION_MINOR ${PROJECT_VERSION_MINOR}
