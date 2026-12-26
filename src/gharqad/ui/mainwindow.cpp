@@ -2827,6 +2827,9 @@ bool MainWindow::on_menu_exit_triggered_func() {
   this->exit_reason = 0;
 
   prepare_exit();
+#ifdef Q_OS_WIN
+  if (exit_reason == 0 && appProxyPanel) appProxyPanel->installPendingUpdate();
+#endif
   //
   if (exit_reason == 1) {
     call_updater();

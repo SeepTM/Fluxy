@@ -1,4 +1,5 @@
 #include <nekobox/ui/FluxServices.hpp>
+#include <nekobox/ui/FluxUpdate.hpp>
 #include <nekobox/dataStore/DatabaseRocksDB.hpp>
 #include <QDesktopServices>
 #include <QNetworkAccessManager>
@@ -29,7 +30,7 @@ QPushButton *actionButton(QBoxLayout *v,QString text){
 }
 void AppProxyPanel::startExtras(bool first){
  if(fluxPrefs().value("flux/desktopPet").toBool())desktopPet();
- auto check=[this]{auto s=fluxPrefs();if(s.value("flux/check").toBool()&&s.value("flux/lastCheck").toDate()!=QDate::currentDate())checkFluxy(false);};
+ auto check=[this]{auto s=fluxPrefs();if(s.value("flux/check",true).toBool()&&s.value("flux/lastCheck").toDate()!=QDate::currentDate())checkFluxy(false);};
  auto*t=new QTimer(this);connect(t,&QTimer::timeout,this,check);t->start(3600000);
  QTimer::singleShot(8000,this,check);
  if(first&&!hasSelection()&&!fluxPrefs().value("flux/welcome").toBool())
@@ -270,23 +271,59 @@ void AppProxyPanel::importProfile(){
  QMessageBox::information(owner,"Импорт завершён","После выхода из текущей версии откройте Fluxy.exe в новой папке. Проверьте прежние режимы сети перед подключением.\n"+path);
 }
 #include <nekobox/ui/FluxGh.hpp>
+namespace {
+FluxUpdate::Job pendingUpdate;
+bool autoInstallEnabled(){
+ auto prefs=fluxPrefs();
+ return prefs.value("flux/check",true).toBool()&&prefs.value("flux/autoInstall",true).toBool();
+}
+}
+void AppProxyPanel::installPendingUpdate(){
+ if(!pendingUpdate||(!pendingUpdate->restart&&!autoInstallEnabled()))return;
+ if(!pendingUpdate->launch())QMessageBox::warning(window,"Fluxy","Не удалось запустить установку. Файлы программы не изменены.");
+}
 void AppProxyPanel::checkFluxy(bool manual){
- if(property("fluxChecking").toBool())return;setProperty("fluxChecking",true);
+ if(property("fluxChecking").toBool()||pendingUpdate){
+  if(manual)QMessageBox::information(window,"Fluxy",pendingUpdate?"Обновление готово. Выйдите из Fluxy через меню в области уведомлений для установки.":"Идёт проверка или загрузка обновления.");
+  return;
+ }
+ setProperty("fluxChecking",true);
  auto complete=[this,manual](QJsonObject obj,QString error){
   setProperty("fluxChecking",false);
-  fluxPrefs().setValue("flux/lastCheck",QDate::currentDate());
   auto tag=obj["tag_name"].toString();
   if(!error.isEmpty()||Fluxy::version(tag).isNull()){
    if(error.isEmpty())error="GitHub не вернул корректный номер версии релиза.";
    if(manual)QMessageBox::warning(window,"Fluxy",error);else Fluxy::toast(window,error);
    return;
   }
+  fluxPrefs().setValue("flux/lastCheck",QDate::currentDate());
   auto link=Fluxy::release(obj,NKR_DEFAULT_VERSION);
   if(link.isEmpty()){if(manual)QMessageBox::information(window,"Fluxy","Более новой стабильной версии нет.");return;}
+  auto asset=FluxUpdate::package(obj,NKR_DEFAULT_VERSION);
+  const bool portable=equalPath(QDir::current().canonicalPath(),QFileInfo(folder()+"/settings").canonicalFilePath()) &&
+    QFileInfo(folder()+"/FluxyUpdate.exe").isFile() && equalPath(QCoreApplication::applicationFilePath(),folder()+"/Fluxy.exe");
+  auto download=[this,asset,tag](bool restart){
+   if(property("fluxChecking").toBool()||pendingUpdate)return;
+   setProperty("fluxChecking",true);
+   Fluxy::toast(window,"Загрузка Fluxy "+tag+"…");
+   FluxUpdate::fetch(this,asset,[this,restart,tag](FluxUpdate::Job job){
+    setProperty("fluxChecking",false);
+    if(!job){fluxPrefs().remove("flux/lastCheck");Fluxy::toast(window,"Не удалось загрузить или проверить обновление. Повторите попытку позже.");return;}
+    if(!restart&&!autoInstallEnabled())return;
+    job->restart=restart;
+    pendingUpdate=job;
+    if(restart)window->on_menu_exit_triggered();
+    else Fluxy::toast(window,"Fluxy "+tag+" установится при выходе из программы.");
+   });
+  };
+  if(!manual&&portable&&asset.size&&autoInstallEnabled()){download(false);return;}
   auto*d=new QDialog(window);d->setAttribute(Qt::WA_DeleteOnClose);d->setWindowTitle("Доступна Fluxy "+tag);d->resize(480,380);
   auto*v=new QVBoxLayout(d);explain(v,"Новая версия "+tag+"   •   Установлена " NKR_DEFAULT_VERSION);
   auto*text=new QPlainTextEdit;text->setReadOnly(true);text->setPlainText(obj["body"].toString().left(16000));v->addWidget(text);
-  explain(v,"Сохраним профиль и откроем официальный релиз в браузере. Установка вручную.");
+  if(portable&&asset.size){
+   explain(v,"После загрузки Fluxy закроет соединения, сохранит резервную копию и перезапустится. Настройки останутся на месте.");
+   connect(actionButton(v,"Обновить и перезапустить"),&QPushButton::clicked,d,[download,d]{d->accept();download(true);});
+  }else explain(v,"Автоустановка недоступна. Скачайте полный ZIP со страницы релиза.");
   connect(actionButton(v,"Создать копию и открыть релиз"),&QPushButton::clicked,d,[this,link,d]{
    if(backupProfile()&&QDesktopServices::openUrl(QUrl(link)))d->accept();
   });d->show();
@@ -311,7 +348,12 @@ void AppProxyPanel::toolsDialog(){
  auto*priv=new QCheckBox("Использовать авторизованный GitHub CLI");priv->setChecked(fluxPrefs().value("flux/privateGh",false).toBool());v->addWidget(priv);
  explain(v,"По умолчанию запрос анонимный. Для проверки через свой аккаунт войдите в GitHub CLI через gh auth login. Fluxy не получает токен.");
  connect(priv,&QCheckBox::toggled,&d,[](bool on){auto s=fluxPrefs();s.setValue("flux/privateGh",on);s.remove("flux/lastCheck");s.sync();});
- auto*c=new QCheckBox("Проверять раз в день");c->setChecked(fluxPrefs().value("flux/check").toBool());v->addWidget(c);
+  auto*c=new QCheckBox("Проверять раз в день");c->setChecked(fluxPrefs().value("flux/check",true).toBool());v->addWidget(c);
+  auto*automatic=new QCheckBox("Загружать и устанавливать при выходе из Fluxy");
+  automatic->setChecked(fluxPrefs().value("flux/autoInstall",true).toBool());automatic->setEnabled(c->isChecked());v->addWidget(automatic);
+  explain(v,"Перед установкой Fluxy сохранит копию программы и настроек в папке Fluxy-Backup рядом с Fluxy.exe.");
+  connect(c,&QCheckBox::toggled,automatic,&QWidget::setEnabled);
+  connect(automatic,&QCheckBox::toggled,&d,[](bool on){fluxPrefs().setValue("flux/autoInstall",on);});
  connect(c,&QCheckBox::toggled,&d,[](bool on){fluxPrefs().setValue("flux/check",on);});
  connect(actionButton(v,"Проверить обновления"),&QPushButton::clicked,&d,[&]{d.accept();checkFluxy(true);});
  connect(actionButton(v,"Создать резервную копию"),&QPushButton::clicked,this,&AppProxyPanel::backupProfile);

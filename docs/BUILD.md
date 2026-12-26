@@ -5,7 +5,7 @@
 ## Клиент
 
 ```powershell
-git clone --branch v5.11.28.10 --recurse-submodules https://github.com/SeepTM/Fluxy.git
+git clone --branch v5.11.28.11 --recurse-submodules https://github.com/SeepTM/Fluxy.git
 Set-Location Fluxy
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_GO_PARTS=OFF -DSKIP_UPDATER=ON -DSKIP_LEVELDB=OFF -DMIGRATE_LMDB=OFF -DUSE_HOTKEYS=ON
 cmake --build build --target nekobox --parallel 4
@@ -26,6 +26,17 @@ Pop-Location
 ```
 
 Замены модулей закреплены в [core/server/go.mod](../core/server/go.mod). Для запуска отдельно нужны DLL среды UCRT64, плагины Qt, ресурсы и переводы, Xray-core и libcronet.dll. Для режима приложений добавьте WinDivert.dll и WinDivert64.sys из подписанной сборки x64 WinDivert 2.2.2. Как образец структуры используйте чистую папку соответствующего выпуска Fluxy. Не копируйте рабочие настройки.
+
+## Автообновление Windows
+
+```powershell
+Push-Location core/fluxupdate
+go test ./...
+go build -trimpath -ldflags '-H=windowsgui -s -w' -o ../../build/FluxyUpdate.exe .
+Pop-Location
+```
+
+Поместите `FluxyUpdate.exe` рядом с `Fluxy.exe`. Для стабильного выпуска `vX.Y.Z.N` прикрепите к GitHub Release архив `Fluxy-X.Y.Z.N-Windows-x64.zip` с одной корневой папкой `Fluxy/`. Установщик принимает только файлы дистрибутива из списка `allowed` в `core/fluxupdate/main_windows.go`. При добавлении зависимостей проверьте этот список. Клиент использует размер и поле `digest` из API GitHub Releases.
 
 ## Проверки
 

@@ -34,6 +34,7 @@ public:
     void coreReady();
     void startExtras(bool first);
     void checkFluxy(bool manual);
+    void installPendingUpdate();
     void library();
     void diagnostics();
     void welcome();
