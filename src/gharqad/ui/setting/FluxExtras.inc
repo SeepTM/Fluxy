@@ -64,15 +64,15 @@ void AppProxyPanel::mini(){
  w->pin->setChecked(fluxPrefs().value("flux/pin",true).toBool());
  connect(w->opacity,&QSlider::valueChanged,w,[](int n){fluxPrefs().setValue("flux/opacity",n);});
  connect(w->pin,&QToolButton::toggled,w,[](bool on){fluxPrefs().setValue("flux/pin",on);});
- auto choose=[w](){
+ auto choose=[this,w](){
   QDialog d(w);d.setWindowTitle("Fluxy Mini");d.resize(380,140);auto*v=new QVBoxLayout(&d);
-  explain(v,"Сервер для следующего подключения");auto*c=new QComboBox;serverChoices(c,true);v->addWidget(c);
-  c->setCurrentIndex(qMax(0,c->findData(fluxPrefs().value("flux/miniServer",-1))));
+  explain(v,active()?"Сменить сервер приложений":"Сервер для следующего подключения");auto*c=new QComboBox;serverChoices(c,true);v->addWidget(c);
+  c->setCurrentIndex(qMax(0,c->findData(active()?QVariant(int(Configs::dataStore->started_id)):fluxPrefs().value("flux/miniServer",-1))));
   auto*b=actionButton(v,c->count()?"Выбрать":"Добавьте сервер в Fluxy");b->setEnabled(c->count());connect(b,&QPushButton::clicked,&d,&QDialog::accept);
   if(d.exec()!=QDialog::Accepted)return -1;
-  int id=c->currentData().toInt();fluxPrefs().setValue("flux/miniServer",id);return id;
+  int id=c->currentData().toInt();if(busy())return id;fluxPrefs().setValue("flux/miniServer",id);return id;
  };
- connect(w->switcher,&QPushButton::clicked,w,choose);
+ connect(w->switcher,&QPushButton::clicked,w,[this,choose]{int id=choose();if(id>=0 && active())switchServer(id);});
  connect(w->toggle,&QPushButton::clicked,w,[this,choose]{
   if(busy()||recovering()){requestStop();return;}
   if(Configs::dataStore->started_id>=0){window->profile_stop(false,false,true);return;}
@@ -89,6 +89,7 @@ void AppProxyPanel::mini(){
   w->ping->setText(state==Guarded?"Трафик приостановлен":p&&p->latencyInt>0?QString("%1 мс").arg(p->latencyInt):"Задержка  —");
   auto speed=[this](const char*k){return QLocale().formattedDataSize(window->property(k).toLongLong(),1);};
   w->speed->setText(live&&state!=Guarded&&QDateTime::currentMSecsSinceEpoch()-window->property("fluxSampleTime").toLongLong()<5000?"↓ "+speed("fluxRx")+"/с  ↑ "+speed("fluxTx")+"/с":"↓ —    ↑ —");
+  w->switcher->setEnabled(!busy()||active());
   w->toggle->setText(busy()||recovering()||live?"Отключить":hasSelection()?"Подключить приложения":"Подключить");w->face->setVisible(Fluxy::petOn());
  };
  auto*t=new QTimer(w);connect(t,&QTimer::timeout,w,updateMini);updateMini();t->start(750);w->show();

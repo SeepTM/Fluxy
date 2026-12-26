@@ -902,6 +902,8 @@ MainWindow::MainWindow(QWidget *parent)
     int displayPhase=phase;
     if(isVisible()&&!isMinimized()){
 #ifdef Q_OS_WIN
+      setProperty("fluxAppLive",appProxyPanel && appProxyPanel->active());
+      setProperty("fluxAppPending",appProxyPanel && appProxyPanel->busy() && !appProxyPanel->active());
       if(appProxyPanel && (appProxyPanel->busy()||appProxyPanel->recovering()))displayPhase=2;
 #endif
       setProperty("fluxCanStop",displayPhase!=0);
@@ -1317,6 +1319,23 @@ MainWindow::MainWindow(QWidget *parent)
             return QString{};
           });
     });
+    auto *buzzId=menu->addAction(tr("ID установки для Buzz"));
+    buzzId->setCheckable(true);
+    connect(menu,&QMenu::aboutToShow,this,[buzzId]{
+      buzzId->setChecked(Configs::dataStore->sub_send_hwid ||
+          Configs::windowSettings->settings().value("flux/buzzId",false).toBool());
+    });
+    connect(buzzId,&QAction::triggered,this,[this,buzzId](bool checked){
+      buzzId->setChecked(!checked);
+      CHECK_SETTINGS_ACCESS_W
+      if(Configs::dataStore->sub_send_hwid){
+        QMessageBox::information(this,"Buzz",tr("Передача ID разрешена в общих настройках подписок. Отключите её там, чтобы изменить разрешение для Buzz."));
+        return;
+      }
+      if(checked && QMessageBox::question(this,"Buzz",tr("При загрузке подписок Buzz отправлять только api.buzzz.ink постоянный ID установки, тип и версию ОС и тип устройства? Запрет группы имеет приоритет."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+      Configs::windowSettings->settings().setValue("flux/buzzId",checked);
+      buzzId->setChecked(checked);
+    });
     auto *update=menu->addAction(QStringLiteral("Обновить подписку группы"));
     connect(update,&QAction::triggered,ui->menu_update_subscription,&QAction::trigger);
     connect(menu,&QMenu::aboutToShow,this,[this,update]{
@@ -1431,6 +1450,10 @@ skip_updater_hide:
   ui->routes_tab->layout()->addWidget(quickRoutesWidget);
 #ifdef Q_OS_WIN
   appProxyPanel = new AppProxyPanel(this);
+  connect(findChild<QPushButton*>("studioServerConnect"),&QPushButton::clicked,this,[this]{
+    if(appProxyPanel->active())on_menu_start_triggered();
+    else if(!appProxyPanel->busy())ui->start_stop_button->click();
+  });
   auto *appProxyPage=MainWindowState::scrollPanel(appProxyPanel,ui->stats_widget);
   appProxyPage->setObjectName("studioAppPage");
   ui->stats_widget->addTab(appProxyPage, tr("Прокси приложений"));

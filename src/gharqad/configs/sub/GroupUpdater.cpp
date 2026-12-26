@@ -17,6 +17,8 @@
 #include <QSysInfo>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <nekobox/configs/sub/SubscriptionPolicy.hpp>
+#include <nekobox/sys/Settings.h>
 
 namespace Subscription {
 
@@ -303,7 +305,12 @@ static QJsonObject convertV2RayNToSingBox(const QJsonObject &v2rayn) {
     }
   } else if (!servers.isEmpty()) {
     auto server = servers[0].toObject();
-    if (protocol == "shadowsocks") {
+    if (protocol == "trojan" || protocol == "http" || protocol == "socks") {
+      result["server"] = server["address"].toString();
+      result["server_port"] = server["port"].toInt();
+      if (server.contains("user")) result["username"] = server["user"].toString();
+      result["password"] = jsonFirstString(server, {"password", "pass"});
+    } else if (protocol == "shadowsocks") {
       result["method"] = server["method"].toString();
       result["password"] = server["password"].toString();
       result["server"] = server["address"].toString();
@@ -768,20 +775,22 @@ void RawUpdater::update(const QString &str3) {
       const auto out = value.toObject();
       if (out["protocol"].toString().isEmpty()) continue;
       xray = true;
-      auto node = convertV2RayNToSingBox(out);
-      const int port = node["server_port"].toInt();
-      if (node["server"].toString().isEmpty() || port < 1 || port > 65535) continue;
-      if (node["type"] == "vless" && node["uuid"].toString().isEmpty()) continue;
-      nodes.append(node);
+      for (const auto &variant : expandXray(out)) {
+        const auto node = convertV2RayNToSingBox(variant.toObject());
+        if (remoteNode(node)) nodes.append(node);
+      }
     }
     if (xray) {
       int index = 0;
       for (const auto &node : nodes) {
         auto name = remarks;
-        if (!name.isEmpty() && nodes.size() > 1) name += QString(" · %1").arg(++index);
         auto config = node.toObject();
         const auto tag = config.take("tag").toString();
         if (name.isEmpty()) name = tag;
+        if (nodes.size() > 1) {
+          if (name.isEmpty()) name=config["server"].toString();
+          name += QString(" · %1").arg(++index);
+        }
         const auto key = QJsonDocument(config).toJson(QJsonDocument::Compact);
         const auto existing = xrayIndex.constFind(key);
         if (existing == xrayIndex.cend()) {
@@ -798,6 +807,7 @@ void RawUpdater::update(const QString &str3) {
     auto bean = ent->unlock(ent->CustomBean());
     bean->core = "internal-full";
     auto cleanJson = sanitizeSingBoxConfig(json);
+    if (!hasRemote(cleanJson)) return;
     bean->config_simple =
         QString(QJsonDocument(cleanJson).toJson(QJsonDocument::Compact));
     auto obs = cleanJson["outbounds"].toArray();
@@ -898,6 +908,7 @@ ret_loop:
       for (auto i : jsonDocument.array()) {
         if (i.isObject()) {
           auto json = i.toObject();
+          if (errorEnvelope(json)) continue;
           if (json.contains("proxy")) {
             stack << json["proxy"].toString();
           } else if (json.contains("outbounds") || json.contains("endpoints")) {
@@ -924,6 +935,7 @@ ret_loop:
     json_ok = false;
   }
   if (json_ok) {
+    if (errorEnvelope(json)) goto ret_loop;
     json_contains_endpoints = json.contains("endpoints");
     json_contains_outbounds = json.contains("outbounds");
     json_contains_inbounds = json.contains("inbounds");
@@ -996,7 +1008,7 @@ parse_json:
         (json_contains_inbounds || json_contains_endpoints)) {
       bean->core = "internal-full";
       bean->config_simple = str;
-    } else if (json["type"].isString() && !json["type"].toString().isEmpty()) {
+    } else if (remoteNode(json)) {
       bean->core = "internal";
       bean->config_simple = str;
     } else {
@@ -1069,7 +1081,9 @@ parse_json:
 void RawUpdater::updateSIP008(const QJsonObject &json) {
   for (auto o : json["servers"].toArray()) {
     auto out = o.toObject();
-    if (out.isEmpty()) {
+    if (out.isEmpty() || out["server"].toString().trimmed().isEmpty() ||
+        out["server_port"].toVariant().toInt()<1 || out["server_port"].toVariant().toInt()>65535 ||
+        out["method"].toString().isEmpty()) {
       MW_show_log("invalid server object");
       continue;
     }
@@ -1307,7 +1321,26 @@ void RawUpdater::updateSingBox(const QJsonObject &json, const QString &name) {
   for (auto &&outbound : outbounds) {
     if (!outbound.isObject())
       continue;
-    items.append(outbound.toObject());
+    const auto out = outbound.toObject();
+    if (!out["protocol"].toString().isEmpty() && !out.contains("type")) {
+      const auto variants = expandXray(out);
+      int index=0;
+      for (const auto &variant:variants) {
+        auto node=convertV2RayNToSingBox(variant.toObject());
+        if (!remoteNode(node)) continue;
+        if (variants.size()>1) {
+          auto label=name.isEmpty()?node["tag"].toString():name;
+          if(label.isEmpty())label=node["server"].toString();
+          node["tag"]=label+QString(" · %1").arg(++index);
+        }
+        items.append(node);
+      }
+    } else {
+      const auto type=out["type"].toString();
+      if ((type=="http" || type=="socks" || type=="vless" || type=="vmess" ||
+           type=="trojan" || type=="shadowsocks") && !remoteNode(out)) continue;
+      items.append(out);
+    }
   }
   for (auto &&endpoint : endpoints) {
     if (!endpoint.isObject())
@@ -1994,6 +2027,11 @@ bool RawUpdater::updateClash(const QString &str) {
 }
 
 bool RawUpdater::AddProxy(std::shared_ptr<Configs::ProxyEntity> ent){
+  if (!ent || !ent->isValid()) return false;
+  if ((ent->type=="socks" || ent->type=="http" || ent->type=="trojan" ||
+       ent->type=="shadowsocks" || ent->type=="vless" || ent->type=="vmess") &&
+      (ent->serverAddress.trimmed().isEmpty() || ent->serverPort<1 || ent->serverPort>65535))
+    return false;
   auto key = Configs::ProfileFilterKey(ent, false);
   if (ignore_map.contains(key)){
     ignore_map[key] = true;
@@ -2033,7 +2071,7 @@ void GroupUpdater::AsyncUpdateGroup(
             custom_hwid = Configs::dataStore->sub_custom_hwid_params;
         }
         QMap<QString, QString> headers;
-        if (send_hwid && !isBuzzHost(QUrl(extra->url))) headers = Configs_network::GetHWID(custom_hwid);
+        if (send_hwid && Configs::dataStore->sub_send_hwid && !isBuzzHost(QUrl(extra->url))) headers = Configs_network::GetHWID(custom_hwid);
         if (headers_enabled){
             for (auto [key, value] : asKeyValueRange(extra->custom_headers)){
                 headers.insert(key, value.toString());
@@ -2042,7 +2080,7 @@ void GroupUpdater::AsyncUpdateGroup(
         if (custom_payload){
             payload = extra->text_payload.toUtf8();
         }
-        AsyncUpdate(PreFinishJob, extra->url, info, group->id, finish, headers, payload, true);
+        AsyncUpdate(PreFinishJob, extra->url, info, group->id, finish, headers, payload, headers_enabled && !send_hwid);
     }
 };
 
@@ -2119,7 +2157,8 @@ void GroupUpdater::Update(
   rawUpdater->gid_add_to = _sub_gid;
 
   //
-  QString sub_user_info;
+  QString sub_user_info, pendingTitle;
+  QString permissionHint;
   bool asURL = _sub_gid >= 0 || _not_sub_as_url;
   auto content = _str.trimmed();
 
@@ -2153,36 +2192,37 @@ void GroupUpdater::Update(
       return subscriptionError(QObject::tr("Проверьте адрес подписки HTTP или HTTPS."));
     cpr::Session session;
     if (buzz) {
-      if (endpoint.scheme() != "https" || endpoint.port(443) != 443 ||
-          !endpoint.userInfo().isEmpty() || endpoint.host() != "api.buzzz.ink" ||
-          !endpoint.path().startsWith("/api/sub/"))
+      if (!buzzEndpoint(endpoint))
         return subscriptionError(QObject::tr("Скопируйте прямую ссылку на подписку в личном кабинете провайдера."));
-      const auto id = buzzInstallationId();
-      if (id.isEmpty())
+      const bool allowed = allowDevice(Configs::dataStore->sub_send_hwid, no_hwid, true,
+          Configs::windowSettings && Configs::windowSettings->settings().value("flux/buzzId",false).toBool());
+      if (!allowed) permissionHint = no_hwid
+          ? QObject::tr(" В группе запрещён ID устройства. Проверьте настройки заголовков группы.")
+          : QObject::tr(" Buzz может требовать ID. В меню «Подписки» разрешите «ID установки для Buzz» и повторите обновление.");
+      const auto id = allowed ? buzzInstallationId() : QByteArray{};
+      if (allowed && id.isEmpty())
         return subscriptionError(QObject::tr("Не удалось прочитать или сохранить ID установки рядом с Fluxy.exe."));
       Configs_network::BuildSession(endpoint.toString(QUrl::FullyEncoded), false, session,
-          {{"x-hwid", QString::fromLatin1(id)}, {"x-device-os", QSysInfo::productType() == "windows" ? "Windows" : QSysInfo::productType()},
-           {"x-ver-os", QSysInfo::productVersion()}, {"x-device-model", "Desktop"},
-           {"User-Agent", "Fluxy/" NKR_DEFAULT_VERSION}});
+          buzzHeaders(NKR_DEFAULT_VERSION, id, QSysInfo::productType() == "windows" ? "Windows" : QSysInfo::productType(), QSysInfo::productVersion()));
       session.SetVerifySsl(cpr::VerifySsl{true});
       session.SetRedirect(cpr::Redirect{false});
     } else {
-      Configs_network::BuildSession(content, Configs::dataStore->sub_send_hwid && !no_hwid,
-                                    session, headers, array);
+      const bool allowed=allowDevice(Configs::dataStore->sub_send_hwid,no_hwid,false,false);
+      Configs_network::BuildSession(content, allowed, session, filteredHeaders(headers,allowed), array);
     }
     auto reply = session.Get();
     if (reply.error)
       return subscriptionError(QObject::tr("Ошибка сети при загрузке подписки. Серверы сохранены."));
     if (buzz && reply.status_code >= 300 && reply.status_code < 400)
-        return subscriptionError(QObject::tr("Сервер перенаправил запрос. Проверьте срок действия подписки и лимит устройств."));
+        return subscriptionError(QObject::tr("Сервер перенаправил запрос. Проверьте срок действия подписки и лимит устройств.") + permissionHint);
     if (reply.status_code < 200 || reply.status_code >= 300)
-      return subscriptionError(QObject::tr("Подписка недоступна (HTTP %1). Серверы сохранены.").arg(reply.status_code));
+      return subscriptionError(QObject::tr("Подписка недоступна (HTTP %1). Серверы сохранены.").arg(reply.status_code) + permissionHint);
     Configs_network::HTTPResponse resp{{}, QByteArray::fromStdString(reply.text),
         QStdMapString2QMapEnumFieldName(reply.header)};
     const auto prefix = resp.data.trimmed().left(512).toLower();
     if (prefix.isEmpty() || prefix.contains("<!doctype html") || prefix.contains("<html") ||
         NetworkRequestHelper::GetHeader(resp.header, "Content-Type").startsWith("text/html", Qt::CaseInsensitive))
-      return subscriptionError(QObject::tr("Сервер вернул веб-страницу или пустой ответ. Проверьте, что вы скопировали прямую ссылку на подписку."));
+      return subscriptionError(QObject::tr("Сервер вернул веб-страницу или пустой ответ. Проверьте, что вы скопировали прямую ссылку на подписку.") + permissionHint);
 
     content = resp.data;
     sub_user_info =
@@ -2202,9 +2242,9 @@ void GroupUpdater::Update(
               profileTitle = QString::fromUtf8(decoded).trimmed();
             }
           }
-          group->name = profileTitle;
+          pendingTitle = profileTitle;
         } else {
-          group->name = QUrl(originalUrl).host();
+          pendingTitle = QUrl(originalUrl).host();
         }
       }
     }
@@ -2269,8 +2309,9 @@ void GroupUpdater::Update(
   MW_show_log(">>>>>>>> " + QObject::tr("Processing subscription data..."));
   rawUpdater->update(content);
   if (asURL && rawUpdater->proxies.isEmpty() && !rawUpdater->ignore_map.values().contains(true))
-    return subscriptionError(QObject::tr("В подписке не распознано ни одного сервера. Прежний список сохранён."));
+    return subscriptionError(QObject::tr("В подписке не распознано ни одного сервера. Прежний список сохранён.") + permissionHint);
   if (group != nullptr) {
+    if (!pendingTitle.isEmpty()) group->name=pendingTitle;
     if (sub_clear) {
       // A full replacement assigns new IDs even to unchanged servers.
       QMap<Configs::ProfileFilterKey,bool> incoming;

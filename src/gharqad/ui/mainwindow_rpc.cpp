@@ -1,5 +1,6 @@
 
 
+#include <QScopeGuard>
 #include "libcore_types.h"
 #include <nekobox/dataStore/ProxyEntity.hpp>
 #include <nekobox/ui/mainwindow.h>
@@ -699,14 +700,29 @@ bool MainWindow::set_system_dns(bool set, bool save_set) {
 }
 
 void MainWindow::profile_start(int _id, bool do_not_test) {
+    bool switchingApps=false;
 #ifdef Q_OS_WIN
     if(appProxyPanel&&appProxyPanel->recovering())appProxyPanel->requestStop();
     setProperty("fluxError",false);
     setProperty("studioStartupHandled",true);
     setProperty("studioStartupCancelled",false);
-    if (appProxyPanel && appProxyPanel->busy() && !appProxyPanel->startingCore()) { QMessageBox::warning(this,tr("Прокси приложений"),tr("Отключи прокси приложений перед сменой профиля.")); return; }
+    if(appProxyPanel && appProxyPanel->busy() && !appProxyPanel->startingCore()){
+        if(appProxyPanel->active()){
+            const auto selected=get_now_selected_list();
+            if(_id>=0 || !selected.isEmpty())appProxyPanel->switchServer(_id>=0?_id:selected.first());
+            return;
+        }
+        if(!appProxyPanel->consumeSwitchStart(_id))return;
+        switchingApps=true;
+    }
 #endif
     
+    bool dispatched=false;
+    const auto completion=qScopeGuard([&]{
+#ifdef Q_OS_WIN
+        if(switchingApps && !dispatched)appProxyPanel->switchFinished(-1);
+#endif
+    });
     if (Configs::dataStore->prepare_exit) return;
 #ifdef Q_OS_UNIX
     if (Configs::dataStore->enable_dns_server && Configs::dataStore->dns_server_listen_port <= 1024) {
@@ -735,6 +751,7 @@ void MainWindow::profile_start(int _id, bool do_not_test) {
 
     // A hop of an imported chain does not work on its own; keep the user from
     // picking it by accident, but let a deliberate choice through.
+    if(switchingApps && ent->chain_link)return;
     if (ent->chain_link && ent->id != Configs::dataStore->started_id &&
         QMessageBox::question(
             this, software_name,
@@ -789,7 +806,7 @@ void MainWindow::profile_start(int _id, bool do_not_test) {
                 });
                 return false;
             }
-            runOnUiThread([error,this] { 
+            if(!switchingApps)runOnUiThread([error,this] {
                QMessageBox::warning(this, "LoadConfig return error", error); 
             });
             return false;
@@ -828,6 +845,7 @@ void MainWindow::profile_start(int _id, bool do_not_test) {
 
     // check core state
     if (!Configs::dataStore->core_running) {
+        if(switchingApps){mu_starting.unlock();return;}
         runOnThread(
             [=, this] {
 //                MW_show_log(tr("Try to start the config, but the core has not listened to the RPC port, so restart it..."));
@@ -843,22 +861,21 @@ void MainWindow::profile_start(int _id, bool do_not_test) {
     auto restartMsgbox = new QMessageBox(QMessageBox::Question, software_name, tr("If there is no response for a long time, it is recommended to restart the software."), QMessageBox::Yes | QMessageBox::No, this);
     connect(restartMsgbox, &QMessageBox::accepted, this, [=,this] { MW_dialog_message("", "RestartProgram"); });
     auto restartMsgboxTimer = new MessageBoxTimer(this, restartMsgbox, 10000);
-    QMutex * mutex = new QMutex();
-    mutex->lock();
-    runOnUiThread([this, mutex](){
+    auto stopped=std::make_shared<QSemaphore>();
+    dispatched=true;
+    runOnUiThread([this, stopped](){
         profile_stop(false, true, true);
-        mutex->unlock();
+        stopped->release();
     });
     runOnNewThread([=, this] {
-        mutex->lock();
-        mutex->unlock();
-        delete mutex;
+        stopped->acquire();
         // do start
         MW_show_log(">>>>>>>> " + tr("Starting profile %1").arg(ent->DisplayTypeAndName()));
         runOnUiThread([this] {
             this->ui->start_stop_button->setState(Icon::State::CONNECTING);
         });
-        if (!profile_start_stage2()) {
+        const bool started=profile_start_stage2();
+        if (!started) {
             MW_show_log("<<<<<<<< " + tr("Failed to start profile %1").arg(ent->DisplayTypeAndName()));
             runOnUiThread([this] {
                 this->ui->start_stop_button->setState(Icon::State::IDLE);
@@ -868,7 +885,12 @@ void MainWindow::profile_start(int _id, bool do_not_test) {
 #endif
             });
         }
-        mu_starting.unlock();
+        runOnUiThread([this,switchingApps,started,ent]{
+            mu_starting.unlock();
+#ifdef Q_OS_WIN
+            if(switchingApps && appProxyPanel)appProxyPanel->switchFinished(started?ent->id:-1);
+#endif
+        });
         if (!do_not_test) {
             // test via the live instance: a second one steals the wg/awg session
             runOnUiThread([this] {

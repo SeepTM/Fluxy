@@ -229,6 +229,31 @@ bool writeJson(const QString &path,const QJsonObject &obj) {
     QByteArray b=QJsonDocument(obj).toJson(QJsonDocument::Compact);
     return f.write(b)==b.size() && f.commit();
 }
+// A command applies only to its worker session and one switch attempt.
+// Do not release the guard until the same resume command is still current
+// after testing every route and the controller can read our acknowledgement.
+struct SwitchGate {
+    QString paused,completed;
+    template<class Read,class Ready,class Report>
+    void poll(const QString &token,std::atomic<bool> &guarded,Read read,Ready ready,Report report){
+        if(guarded && paused.isEmpty())return;
+        const auto command=read();
+        const auto fields=QString::fromUtf8(command).split('|');
+        if(fields.size()!=3 || fields[0]!=token || fields[1].size()!=32 || fields[1]==completed)return;
+        if(fields[2]=="pause" && paused!=fields[1]){
+            guarded=true;
+            paused=fields[1];
+            if(!report("paused",paused))paused.clear();
+        }else if(fields[2]=="resume" && fields[1]==paused && ready() && command==read()){
+            if(report("active",paused)){
+                completed=paused;
+                paused.clear();
+                guarded=false;
+            }
+        }
+    }
+};
+
 struct Status {
     QString dir,token;
     bool write(const QString &state,const QString &detail={}) const {
@@ -992,6 +1017,27 @@ int selfTest(const QString &dir){
     check(parsed.port("c:/a.exe")!=parsed.port("c:/b.exe"));
     check(parsed.inbound(8)["listen_port"].toInt()==parsed.port("c:/a.exe")&&parsed.rule(8,"test")["inbound"].toArray().at(0)==parsed.inbound(8)["tag"]);
     check(!parsed.load("{}"));check(s.match("c:/games/app/bin/client.exe")=="c:/games/app");
+    SwitchGate gate;
+    std::atomic<bool> guarded=false;
+    const QByteArray first(32,'a'),second(32,'b');
+    QByteArray command="wrong|"+first+"|pause";
+    QString ack;
+    auto poll=[&](bool ready,bool replace=false,bool writable=true){
+        gate.poll("test",guarded,[&]{return command;},[&]{
+            if(replace)command="test|"+second+"|pause";
+            return ready;
+        },[&](QString state,QString){if(writable)ack=state;return writable;});
+    };
+    poll(true);check(!guarded && ack.isEmpty());
+    command="test|"+first+"|pause";poll(true);check(guarded && ack=="paused");
+    command="test|"+second+"|resume";poll(true);check(guarded);
+    command="test|"+first+"|resume";poll(false);check(guarded);
+    poll(true,true);check(guarded);
+    poll(true);check(guarded && gate.paused==second);
+    command="test|"+second+"|resume";poll(true,false,false);check(guarded);
+    poll(true);check(!guarded && ack=="active");
+    command="test|"+second+"|pause";poll(true);check(!guarded);
+    guarded=true;command="test|"+first+"|pause";poll(true);check(gate.paused.isEmpty());
     bool ok=checks==passed;
     writeJson(dir+"/AppProxySelfTest.json",{{"status",ok?"pass":"fail"},{"passed",passed},{"checks",checks},
       {"detail","Offline selection, serialization, tuple, SOCKS health and per-program counter tests; driver not loaded."}});
@@ -1074,7 +1120,24 @@ int nativeAppProxyWorkerMain(int argc,char **argv){
                     auto hold=[&]{
                         engine.guarded=true;status.write("guarded","Fluxy: соединения приложений приостановлены.");
                     };
+                    SwitchGate gate;
+                    auto readyPort=[&](uint16_t port){
+                        if(!correctSocksOwner(engine.selection,port))return false;
+                        auto socket=connectLocal(port);
+                        return socket && socksGreeting(socket.s);
+                    };
                     while(!status.stopRequested() && WaitForSingleObject(parentHandle,250)==WAIT_TIMEOUT && !engine.broken){
+                        gate.poll(token,engine.guarded,[&]() -> QByteArray {
+                            QFile request(dir+"/FluxySwitch.signal");
+                            return request.open(QIODevice::ReadOnly)?request.read(160):QByteArray{};
+                        },[&]{
+                            if(!readyPort(SocksPort))return false;
+                            for(auto port:engine.selection.plan.ports)if(!readyPort(port))return false;
+                            return !status.stopRequested();
+                        },[&](const QString &phase,const QString &nonce){
+                            if(phase=="active"){health.misses=0;nextProbe=Clock::now()+2s;}
+                            return status.write(phase,nonce);
+                        });
                         if(engine.guarded)continue;
                         if(strict){
                             QFile signal(dir+"/FluxyHold.signal");

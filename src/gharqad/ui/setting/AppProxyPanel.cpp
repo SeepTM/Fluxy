@@ -197,7 +197,7 @@ void AppProxyPanel::updateSelectionStatus() {
     remove->setEnabled(editable && !list->selectedItems().isEmpty());
     start->setEnabled(state==Idle && !recovering() && !paths.isEmpty());
     restart->setEnabled(state==Active && !paths.isEmpty());
-    stop->setEnabled(recovering() || (state==Starting && !cancelStarting) || state==WaitingWorker || state==Active || state==Guarded || state==StopPending);
+    stop->setEnabled(recovering() || (state==Starting && !cancelStarting) || state==WaitingWorker || state==Active || state==Switching || state==Guarded || state==StopPending);
 }
 void AppProxyPanel::setPhase(Phase p,const QString &message) {
     window->setProperty("fluxError",p==StopPending||(p==Idle&&!manualStop&&message!=tr("Не подключено")));
@@ -314,6 +314,7 @@ void AppProxyPanel::closeWorkerHandle(){
     workerHandle=nullptr;
 }
 void AppProxyPanel::finishSession(const QString &message, bool stopCore) {
+    change={};dispatchSwitch=false;monitor.setInterval(500);
     collect(true);
     if(history.session.isValid())history.end(message);
     if(wasActive&&!manualStop&&!Configs::dataStore->prepare_exit&&!restartPending)scheduleRecovery();
@@ -338,6 +339,72 @@ bool AppProxyPanel::signalStop(bool relaunch,const QString &message) {
     setPhase(Stopping,relaunch?tr("Перезапускаю встроенный перехват с новым списком…"):tr("Останавливаю встроенный перехват…"));
     return true;
 }
+void AppProxyPanel::switchServer(int id){
+    if(state!=Active || manualStop || Configs::dataStore->prepare_exit)return;
+    const auto current=Configs::dataStore->started_id;
+    if(id==current){Fluxy::toast(window,tr("Этот сервер уже подключён."));return;}
+    const auto profile=Configs::profileManager->GetProfile(id);
+    const auto group=profile?Configs::profileManager->GetGroup(profile->gid):nullptr;
+    if(profile && profile->IsFullConfig()){
+        Fluxy::toast(window,tr("Полный конфиг несовместим с режимом приложений. Выберите отдельный сервер."));return;
+    }
+    if(!group || group->archive || profile->chain_link || !Configs::dataStore->core_running || current<0){
+        Fluxy::toast(window,tr("Выберите доступный сервер или целую цепочку."));return;
+    }
+    advanceSwitch(change.begin(current,id));
+}
+
+bool AppProxyPanel::consumeSwitchStart(int id){
+    if(!dispatchSwitch || change.target!=id || manualStop || state!=Switching)return false;
+    dispatchSwitch=false;
+    return true;
+}
+
+void AppProxyPanel::switchFinished(int id){
+    if(state==Switching)advanceSwitch(change.started(id));
+}
+
+void AppProxyPanel::advanceSwitch(Fluxy::ProfileSwitch::Action action){
+    using S=Fluxy::ProfileSwitch;
+    switch(action){
+    case S::None:return;
+    case S::Pause:
+    case S::Resume:{
+        const bool pause=action==S::Pause;
+        if(pause)changeNonce=QUuid::createUuid().toString(QUuid::Id128);
+        const auto command=token+"|"+changeNonce+(pause?"|pause":"|resume");
+        if(!writeFile(folder()+"/FluxySwitch.signal",command.toUtf8())){
+            if(pause && !change.restoring){
+                change={};Fluxy::toast(window,tr("Не удалось приостановить перехват. Сервер не изменён."));return;
+            }
+            advanceSwitch(S::Hold);return;
+        }
+        elapsed.restart();
+        setPhase(Switching,change.restoring?tr("Возвращаю прежний сервер…"):tr("Меняю сервер приложений…"));
+        monitor.setInterval(125);
+        if(pause)Fluxy::toast(window,status->text());
+        return;
+    }
+    case S::Start:
+        if(!Configs::dataStore->core_running || Configs::dataStore->prepare_exit){advanceSwitch(S::Hold);return;}
+        elapsed.restart();dispatchSwitch=true;
+        window->profile_start(change.target,true);
+        if(dispatchSwitch){dispatchSwitch=false;switchFinished(-1);}
+        return;
+    case S::Connected:
+    case S::Restored:
+        monitor.setInterval(500);
+        requestedProfile=change.target;
+        Configs::windowSettings->settings().setValue("flux/miniServer",requestedProfile);
+        setPhase(Active,action==S::Connected?tr("Сервер приложений изменён."):tr("Новый сервер недоступен. Возвращён прежний сервер."));
+        return;
+    case S::Hold:
+        monitor.setInterval(500);change.phase=S::Held;holdRoutes();return;
+    case S::Stop:
+        monitor.setInterval(500);signalStop(false);return;
+    }
+}
+
 void AppProxyPanel::requestRestart() {
     if(state!=Active || !validateSelection()) return;
     auto prefs=Configs::windowSettings->settings();
@@ -352,6 +419,10 @@ void AppProxyPanel::requestStop() {
     if(state==Idle){setPhase(Idle,tr("Отключено пользователем."));return;}
     restartPending=false;
     if(state==Stopping)return;
+    if(state==Switching){
+        status->setText(tr("Отменяю смену сервера…"));
+        advanceSwitch(change.cancel());return;
+    }
     if(state==Starting){
         cancelStarting=true; restartPending=false;
         setPhase(Starting,tr("Отменяю подключение при завершении запуска профиля…"));
@@ -368,6 +439,11 @@ void AppProxyPanel::holdRoutes(){
     setPhase(Guarded,message);Fluxy::toast(window,message);MW_show_log(message);
 }
 void AppProxyPanel::backendStopped(){
+    if(state==Switching){
+        if(manualStop)advanceSwitch(Fluxy::ProfileSwitch::Stop);
+        else advanceSwitch(Fluxy::ProfileSwitch::Hold);
+        return;
+    }
     restartPending=false;
     if(state==Active&&!manualStop&&!Configs::dataStore->prepare_exit&&!FluxRoutes::current().ports.isEmpty()){holdRoutes();return;}
     if(state==Starting){finishSession(tr("Профиль остановился до запуска перехвата."),false);return;}
@@ -432,6 +508,20 @@ void AppProxyPanel::tick(){
         finishSession(message);return;
     }
 
+    if(state==Switching){
+        using S=Fluxy::ProfileSwitch;
+        if(outcome=="guarded"){advanceSwitch(S::Hold);return;}
+        if(change.phase==S::Starting){
+            if(elapsed.elapsed()>20000)status->setText(tr("Ожидаю завершения запроса ядра. Перехват приостановлен."));
+            return;
+        }
+        if(outcome=="paused" && detail==changeNonce && change.phase==S::Pausing)
+            advanceSwitch(change.paused());
+        else if(outcome=="active" && detail==changeNonce && change.phase==S::Probing)
+            advanceSwitch(Configs::dataStore->started_id==change.target?change.ready():change.failed());
+        else if(elapsed.elapsed()>10000)advanceSwitch(change.failed());
+        return;
+    }
     if(state==Active && Configs::dataStore->started_id<0){
         backendStopped();return;
     }
@@ -729,7 +819,7 @@ void AppProxyPanel::options(int tab){
     auto *best=new QPushButton("Лучшая задержка");servers->addRow(star,best);
     auto *favOnly=new QCheckBox("Только избранные");servers->addRow(favOnly);
     auto *query=new QLineEdit;query->setPlaceholderText("Имя сервера или группы");query->setClearButtonEnabled(true);servers->insertRow(0,query);
-    auto *use=new QPushButton("Подключить приложения");servers->addRow(use);
+    auto *use=new QPushButton(state==Active?"Сменить сервер":"Подключить приложения");servers->addRow(use);
     note(servers,"Выбор по последнему успешному тесту. Для новых замеров запустите тест на странице серверов.");
     auto *sets=page("Наборы");
     auto *preset=choice(sets,"Набор",{"Игры","Работа","Браузер","Общение"});
@@ -781,7 +871,7 @@ void AppProxyPanel::options(int tab){
         auto initial=server->currentData();server->clear();
         for(const auto &row:rows){bool fav=stars.contains(QString::number(row.id));if((fav||!favOnly->isChecked())&&row.title.contains(query->text().trimmed(),Qt::CaseInsensitive))server->addItem((fav?"★ ":"")+row.title,row.id);}
         if(server->findData(initial)>=0)server->setCurrentIndex(server->findData(initial));
-        star->setEnabled(server->count());best->setEnabled(server->count());use->setEnabled(server->count()&&hasSelection()&&state==Idle&&Configs::dataStore->started_id<0);
+        star->setEnabled(server->count());best->setEnabled(server->count());use->setEnabled(server->count()&&(state==Active||(hasSelection()&&state==Idle&&Configs::dataStore->started_id<0)));
     };
     connect(server,&QComboBox::currentIndexChanged,&d,[&]{star->setText(stars.contains(server->currentData().toString())?"Убрать из избранного":"В избранное");});
     connect(query,&QLineEdit::textChanged,&d,reload);connect(favOnly,&QCheckBox::toggled,&d,reload);reload();
@@ -792,6 +882,8 @@ void AppProxyPanel::options(int tab){
         if(fastest<0)QMessageBox::information(&d,"Fluxy","Нет успешных тестов в списке.");
     });
     connect(use,&QPushButton::clicked,&d,[&]{
+        if(server->currentIndex()<0)return;
+        if(state==Active){int id=server->currentData().toInt();d.reject();switchServer(id);return;}
         if(state==Idle&&Configs::dataStore->started_id<0){int id=server->currentData().toInt();d.reject();pendingServer=-1;retries=0;beginStart(id,false);}
     });
     tabs->setCurrentIndex(tab);

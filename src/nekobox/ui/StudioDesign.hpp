@@ -333,8 +333,9 @@ inline void syncPrimaryButton(QMainWindow *window,int phase,bool enabled){
     primary->setEnabled(enabled && phase!=1 && phase!=3);
     primary->setText(phase==1?QStringLiteral("Подключение…"):phase==2?QStringLiteral("Отключить"):phase==3?QStringLiteral("Отключение…"):QStringLiteral("Подключить"));
     if(auto *button=window->findChild<QPushButton*>("studioServerConnect")){
-        button->setEnabled(primary->isEnabled());
-        button->setText(primary->text());
+        button->setEnabled(primary->isEnabled() && !window->property("fluxAppPending").toBool());
+        button->setText(window->property("fluxAppLive").toBool()?QStringLiteral("Сменить сервер"):
+                        window->property("fluxAppPending").toBool()?QStringLiteral("Подождите…"):primary->text());
     }
 }
 class ResponsiveDashboard final: public QObject {
@@ -625,7 +626,9 @@ inline bool applyMainWindow(QMainWindow *window) {
     auto *fluxStats=new QPushButton("Статистика",workspace);fluxStats->setObjectName("fluxStats");heading->addWidget(fluxStats);
     auto *connectServer=new QPushButton(QStringLiteral("Подключить"),workspace);
     connectServer->setObjectName("studioServerConnect");
+#ifndef Q_OS_WIN
     QObject::connect(connectServer,&QPushButton::clicked,start,&QToolButton::click);
+#endif
     heading->addWidget(connectServer);
     auto *routeMenus=new QWidget(workspace);routeMenus->setObjectName("studioRouteMenus");
     auto *routeRow=new QHBoxLayout(routeMenus);routeRow->setContentsMargins(0,0,0,0);

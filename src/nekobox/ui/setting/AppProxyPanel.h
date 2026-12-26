@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include "ProfileSwitch.hpp"
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -23,6 +24,9 @@ public:
     bool recovering() const {return pendingServer>=0;}
     bool startingCore() const { return state == Starting; }
     void requestStart();
+    void switchServer(int id);
+    bool consumeSwitchStart(int id);
+    void switchFinished(int id);
     void startConfigured(int profileId);
     void startupFailed();
     void requestStop();
@@ -48,8 +52,12 @@ public:
     bool eventFilter(QObject*,QEvent*) override;
 
 private:
-    enum Phase { Idle, Starting, WaitingWorker, Active, Guarded, Stopping, StopPending };
+    enum Phase { Idle, Starting, WaitingWorker, Active, Switching, Guarded, Stopping, StopPending };
     void holdRoutes();
+    Fluxy::ProfileSwitch change;
+    QString changeNonce;
+    bool dispatchSwitch=false;
+    void advanceSwitch(Fluxy::ProfileSwitch::Action action);
     MainWindow *window;
     Fluxy::History history;
     bool resumed=false,wasActive=false,seenTrigger=false,readyCore=false,wasSleeping=false;
