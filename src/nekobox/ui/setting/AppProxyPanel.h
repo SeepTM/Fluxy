@@ -35,8 +35,8 @@ public:
     void startExtras(bool first);
     void checkFluxy(bool manual);
     void installPendingUpdate();
-    void library();
-    void diagnostics();
+    void library(bool browsers=false);
+    void diagnostics(bool runNow=false);
     void welcome();
     void toolsDialog();
     void mini();

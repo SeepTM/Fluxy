@@ -70,7 +70,9 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     auto *layout=new QVBoxLayout(widget);
     widget->setObjectName("studioAppsPanel");
     auto *library=new QPushButton("Библиотека и серверы приложений",widget);
-    library->setObjectName("fluxLibrary");layout->addWidget(library);
+    auto *quick=new QHBoxLayout;layout->addLayout(quick);
+    library->setObjectName("fluxLibrary");quick->addWidget(library,1);
+    auto *browser=new QPushButton("Добавить браузер",widget);browser->setObjectName("fluxBrowser");quick->addWidget(browser);
     layout->setContentsMargins(0,0,0,0); layout->setSpacing(10);
     auto *edit=new QHBoxLayout(); edit->setSpacing(7);
     v.add=new QPushButton(QStringLiteral("+ Приложение"),widget);

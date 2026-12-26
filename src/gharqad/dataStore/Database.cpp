@@ -1124,6 +1124,11 @@ void ProfileManager::UncacheProfile(int id, bool force){
 
 bool ProfileManager::AddProfileBatch(
     const QList<std::shared_ptr<ProxyEntity>> &ents, int gid) {
+  return AddProfileBatch(ents,gid,false);
+}
+
+bool ProfileManager::AddProfileBatch(
+    const QList<std::shared_ptr<ProxyEntity>> &ents, int gid, bool waitForSave) {
   gid = gid < 0 ? dataStore->current_group : gid;
   auto group = GetGroup(gid);
   if (group == nullptr)
@@ -1142,7 +1147,7 @@ bool ProfileManager::AddProfileBatch(
   //  profiles[id] = ent;
   }
 
-  runOnNewThread([=, this] {
+  auto saveBatch = [=, this] {
     lock();
     group->Save();
     for (const auto &ent : ents) {
@@ -1152,7 +1157,9 @@ bool ProfileManager::AddProfileBatch(
       ent->Save();
     }
     unlock();
-  });
+  };
+  if(waitForSave)saveBatch();
+  else runOnNewThread(saveBatch);
   return true;
 }
 

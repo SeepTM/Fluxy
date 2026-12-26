@@ -277,7 +277,7 @@ inline void setAppModeState(QMainWindow *window,bool active,bool busy){
             if(box->objectName()=="checkBox_VPN")modes<<QStringLiteral("TUN");
             if(box->objectName()=="checkBox_SystemProxy")modes<<QStringLiteral("Системный прокси");
         }
-        hint->setText(modes.isEmpty()?QStringLiteral("Выберите режим подключения"):modes.join(QStringLiteral("  ·  ")));
+        hint->setText(modes.isEmpty()?QStringLiteral("Без режима работает только локальный прокси. Для отдельных программ выберите «Приложения»."):modes.join(QStringLiteral("  ·  ")));
     }
 }
 
@@ -286,7 +286,6 @@ inline void updateSelectedServer(QMainWindow *window) {
     auto *selected=window->findChild<QLabel*>("studioSelectedProfile");
     if(!table||!selected||!table->selectionModel()) return;
     auto rows=table->selectionModel()->selectedRows();
-    if(rows.isEmpty() && table->currentIndex().isValid()) rows<<table->currentIndex();
     auto *stateBadge=window->findChild<QLabel*>("studioStatus");
     const bool active=stateBadge && stateBadge->property("studioState").toString()==QStringLiteral("active");
     QString name;
@@ -303,7 +302,7 @@ inline void updateSelectedServer(QMainWindow *window) {
         }
     }
     selected->setText(name.trimmed().isEmpty()?QStringLiteral("Сервер не выбран"):name);
-    if(!active && name.trimmed().isEmpty())setProtocol(window,QStringLiteral("Откройте раздел «Серверы»"));
+    if(!active && rows.isEmpty())setProtocol(window,table->model()->rowCount()?QStringLiteral("Выберите строку в разделе «Серверы»"):QStringLiteral("Добавьте сервер или подписку"));
     selected->setToolTip(selected->text());
 }
 inline void setProfileState(QMainWindow *window,bool connected) {
@@ -531,7 +530,13 @@ inline bool applyMainWindow(QMainWindow *window) {
     auto *primary=new QPushButton(QStringLiteral("Подключить"),connection);primary->setObjectName("studioConnect");primary->setMinimumSize(184,42);
     primary->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     primary->setAccessibleName(QStringLiteral("Подключить или отключить профиль"));
-    QObject::connect(primary,&QPushButton::clicked,start,&QToolButton::click);
+    QObject::connect(primary,&QPushButton::clicked,window,[window,start]{
+        auto *table=window->findChild<QTableView*>("proxyListTable");
+        if(!window->property("fluxCanStop").toBool() && table && table->selectionModel() && table->selectionModel()->selectedRows().isEmpty()){
+            navigate(window,"servers");return;
+        }
+        start->click();
+    });
     buttonArea->addWidget(primary);buttonArea->addWidget(choose);connectionLayout->addLayout(buttonArea,0);
     dash->addWidget(connection);dash->addSpacing(33);
     auto *modeCard=frame("studioModeBar",dashboard);
@@ -655,15 +660,17 @@ inline bool applyMainWindow(QMainWindow *window) {
     auto *subscriptions=popup(QStringLiteral("Подписки"),{"actionAdd_new_Group","menu_manage_groups"});
     subscriptions->menu()->setObjectName("studioSubscriptions");
     actions->addWidget(subscriptions);
-    actions->addWidget(actionButton(filters,QStringLiteral("Группы"),"menu_manage_groups"));
+    auto *changes=new QPushButton("Сводка",filters);changes->setObjectName("fluxChanges");changes->hide();actions->addWidget(changes);
     actions->addStretch();
     filterLayout->addLayout(actions);
     auto *tools=new QHBoxLayout();tools->setObjectName("studioServerTools");tools->setSpacing(7);
-    search->setPlaceholderText(QStringLiteral("Поиск"));search->setClearButtonEnabled(true);
+    search->setPlaceholderText(QStringLiteral("Имя или адрес"));search->setClearButtonEnabled(true);
     search->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-    tools->addWidget(search,1);tools->addStretch(0);
-    test->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);test->setMinimumWidth(84);
-    tools->addWidget(test);
+    tools->addWidget(search,1);
+    auto *star=new QPushButton("☆",filters);star->setObjectName("fluxStar");star->setFixedWidth(42);star->setAccessibleName("Избранное");tools->addWidget(star);
+    auto *sort=new QPushButton("мс ↑",filters);sort->setObjectName("fluxLatency");sort->setToolTip("Сначала серверы с меньшей задержкой");tools->addWidget(sort);
+    tools->addWidget(actionButton(filters,"Проверить","actionUrl_Test_Selected"));
+    test->hide();
     auto *profiles=new QPushButton(QStringLiteral("Ещё"),filters);
     profiles->setMenu(window->findChild<QMenu*>("menu_profiles"));tools->addWidget(profiles);
     filterLayout->addLayout(tools);work->addWidget(filters);
@@ -725,6 +732,10 @@ inline bool applyMainWindow(QMainWindow *window) {
     automatic->setObjectName("studioAutoApps");
     automatic->setToolTip(QStringLiteral("При включении выберите сервер. Windows может запросить права администратора."));
     settingsLayout->addWidget(automatic);
+    auto *quiet=new QCheckBox("Запускать в трее без открытия окна",settings);quiet->setObjectName("fluxQuiet");settingsLayout->addWidget(quiet);
+    auto *minimize=new QCheckBox("При сворачивании убирать окно в трей",settings);minimize->setObjectName("fluxMinimize");settingsLayout->addWidget(minimize);
+    auto *diagnose=new QPushButton("Проверить подключение и подготовить отчёт",settings);diagnose->setObjectName("fluxDiagnose");
+    diagnose->setToolTip("Проверить DNS, локальный SOCKS5 и текущий сервер. Отчёт остаётся на компьютере.");settingsLayout->addWidget(diagnose);
     settingsLayout->setSpacing(7);
 #endif
     // Retain the native menu owners for existing shortcuts and customisation.

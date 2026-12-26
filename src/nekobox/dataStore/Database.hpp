@@ -123,6 +123,7 @@ namespace Configs {
         bool AddProfile(const std::shared_ptr<ProxyEntity> &ent, int gid = -1);
 
         bool AddProfileBatch(const QList<std::shared_ptr<ProxyEntity>> &ents, int gid = -1);
+        bool AddProfileBatch(const QList<std::shared_ptr<ProxyEntity>> &ents, int gid, bool waitForSave);
 
         // overwrites the profile with the given id, so chains keep pointing at it
         bool ReplaceProfile(int id, const std::shared_ptr<ProxyEntity> &ent);

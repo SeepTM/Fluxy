@@ -108,6 +108,11 @@ int main(int argc,char **argv){
         w.grab().save(base+name+QString::number(size.width())+".png");
       }
     }
+    nav("home");ui.proxyListTable->clearSelection();primary->click();
+    verify(w.property("fluxPage")=="servers","empty selection opens server picker");
+    verify(w.findChild<QPushButton*>("fluxStar")->isVisible()&&w.findChild<QPushButton*>("fluxLatency")->isVisible(),"server shortcuts visible");
+    ui.proxyListTable->selectRow(0);nav("apps");verify(panel->findChild<QPushButton*>("fluxBrowser")->isVisible(),"browser shortcut visible");
+    nav("settings");verify(w.findChild<QCheckBox*>("fluxMinimize")->isVisible()&&w.findChild<QPushButton*>("fluxDiagnose")->isVisible(),"tray and diagnostic shortcuts");
     app.setProperty("fluxAccent",QColor("#e53340"));
     nav("home");nav("servers");nav("apps");
     auto bands=w.findChildren<QWidget*>("fluxHighlight");

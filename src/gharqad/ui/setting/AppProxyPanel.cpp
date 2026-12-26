@@ -670,7 +670,9 @@ void AppProxyPanel::optionsSetup(){
     connect(window->findChild<QPushButton*>("fluxMiniOpen"),&QPushButton::clicked,this,&AppProxyPanel::mini);
     connect(window->findChild<QPushButton*>("fluxPets"),&QPushButton::clicked,this,&AppProxyPanel::petStudio);
     connect(window->findChild<QPushButton*>("fluxTools"),&QPushButton::clicked,this,&AppProxyPanel::toolsDialog);
-    connect(findChild<QPushButton*>("fluxLibrary"),&QPushButton::clicked,this,&AppProxyPanel::library);
+    connect(findChild<QPushButton*>("fluxLibrary"),&QPushButton::clicked,this,[this]{library();});
+    connect(findChild<QPushButton*>("fluxBrowser"),&QPushButton::clicked,this,[this]{library(true);});
+    connect(window->findChild<QPushButton*>("fluxDiagnose"),&QPushButton::clicked,this,[this]{diagnostics(true);});
     connect(window->findChild<QPushButton*>("fluxStats"),&QPushButton::clicked,this,[this]{history.display(window);});
     connect(window->findChild<QPushButton*>("fluxOptions"),&QPushButton::clicked,this,[this]{options();});
     QTimer::singleShot(0,this,[this]{updateCompact(fluxPrefs().value("flux/compact",false).toBool());});
@@ -726,6 +728,7 @@ void AppProxyPanel::options(int tab){
     auto *server=choice(servers,"Сервер");auto *star=new QPushButton("В избранное");star->setMinimumWidth(185);
     auto *best=new QPushButton("Лучшая задержка");servers->addRow(star,best);
     auto *favOnly=new QCheckBox("Только избранные");servers->addRow(favOnly);
+    auto *query=new QLineEdit;query->setPlaceholderText("Имя сервера или группы");query->setClearButtonEnabled(true);servers->insertRow(0,query);
     auto *use=new QPushButton("Подключить приложения");servers->addRow(use);
     note(servers,"Выбор по последнему успешному тесту. Для новых замеров запустите тест на странице серверов.");
     auto *sets=page("Наборы");
@@ -776,12 +779,12 @@ void AppProxyPanel::options(int tab){
     primary->setCurrentIndex(qMax(0,primary->findData(prefs.value("flux/triggerServer",-1))));
     auto reload=[&]{
         auto initial=server->currentData();server->clear();
-        for(auto row:rows){bool fav=stars.contains(QString::number(row.id));if(fav||!favOnly->isChecked())server->addItem((fav?"★ ":"")+row.title,row.id);}
+        for(const auto &row:rows){bool fav=stars.contains(QString::number(row.id));if((fav||!favOnly->isChecked())&&row.title.contains(query->text().trimmed(),Qt::CaseInsensitive))server->addItem((fav?"★ ":"")+row.title,row.id);}
         if(server->findData(initial)>=0)server->setCurrentIndex(server->findData(initial));
         star->setEnabled(server->count());best->setEnabled(server->count());use->setEnabled(server->count()&&hasSelection()&&state==Idle&&Configs::dataStore->started_id<0);
     };
     connect(server,&QComboBox::currentIndexChanged,&d,[&]{star->setText(stars.contains(server->currentData().toString())?"Убрать из избранного":"В избранное");});
-    connect(favOnly,&QCheckBox::toggled,&d,reload);reload();
+    connect(query,&QLineEdit::textChanged,&d,reload);connect(favOnly,&QCheckBox::toggled,&d,reload);reload();
     connect(star,&QPushButton::clicked,&d,[&]{auto id=server->currentData().toString();if(!stars.removeAll(id))stars<<id;prefs.setValue("flux/stars",stars);prefs.sync();reload();});
     connect(best,&QPushButton::clicked,&d,[&]{
         int fastest=-1;

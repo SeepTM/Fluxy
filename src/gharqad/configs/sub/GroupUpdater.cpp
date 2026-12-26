@@ -15,6 +15,8 @@
 #include <QFile>
 #include <QUuid>
 #include <QSysInfo>
+#include <QJsonDocument>
+#include <QJsonArray>
 
 namespace Subscription {
 
@@ -2088,6 +2090,8 @@ void GroupUpdater::AsyncUpdate(
       PreFinishJob(group);
     }, str, gid, asURL, createNewGroup && groupName.isEmpty(),
            headers, array, no_hwid);
+    if (!completed && !createNewGroup && gid>=0)
+      MW_dialog_message("SubUpdater", "failed-group:" + QString::number(gid));
     if (createNewGroup) {
       if (completed)
         MW_dialog_message("SubUpdater", "select-group:" + QString::number(gid));
@@ -2223,6 +2227,12 @@ void GroupUpdater::Update(
   rawUpdater->ignore_map.clear();
   QString change_text;
   QList<int> ProfilesToDrop;
+  QJsonArray removed;
+  int missing=0;
+  auto recordMissing=[&](const auto &profile){
+    ++missing;
+    if(removed.size()<100)removed.append(profile->DisplayName().simplified().left(160));
+  };
 
   if (group != nullptr) {
     if (!sub_clear){
@@ -2262,6 +2272,13 @@ void GroupUpdater::Update(
     return subscriptionError(QObject::tr("В подписке не распознано ни одного сервера. Прежний список сохранён."));
   if (group != nullptr) {
     if (sub_clear) {
+      // A full replacement assigns new IDs even to unchanged servers.
+      QMap<Configs::ProfileFilterKey,bool> incoming;
+      for(const auto &p:rawUpdater->proxies)if(p)incoming.insert(Configs::ProfileFilterKey(p,false),true);
+      for(int id:group->profiles){
+        auto p=Configs::profileManager->GetProfile(id);
+        if(p&&!incoming.contains(Configs::ProfileFilterKey(p,false)))recordMissing(p);
+      }
       Configs::profileManager->BatchDeleteProfiles(group->profiles, -999);
       group->profiles.clear();
     }
@@ -2270,13 +2287,16 @@ void GroupUpdater::Update(
     extra->sub_last_update = QDateTime::currentMSecsSinceEpoch() / 1000;
     extra->info = sub_user_info;
   }
+  // Already on the subscription worker: finish writing beans before reporting
+  // completion, so an immediate refresh can match the newly assigned IDs.
   Configs::profileManager->AddProfileBatch(rawUpdater->proxies,
-                                           rawUpdater->gid_add_to);
+                                           rawUpdater->gid_add_to,group!=nullptr);
   rawUpdater->FinalizeChains();
 
   if (count > 0){
     for ( auto [key, save] : asKeyValueRange(rawUpdater->ignore_map) ){
       if (!save){
+        recordMissing(key.key);
         ProfilesToDrop << key.key->Id();
         if (small_count){
           change_text += "[-] " + key.key->DisplayTypeAndName() + "\n";
@@ -2303,6 +2323,9 @@ void GroupUpdater::Update(
 
     MW_show_log(QObject::tr("Подписка обновлена. Добавлено серверов: %1").arg(count));
     PreFinishJob(group);
+    QJsonObject result{{"id",group->id},{"missing",missing},{"names",removed},
+                       {"time",qint64(group->getExtra()->sub_last_update)}};
+    MW_dialog_message("SubUpdater","summary:"+QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)));
 
     MW_dialog_message("SubUpdater", "finish-dingyue");
   } else {

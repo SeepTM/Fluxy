@@ -51,6 +51,7 @@
 #endif
 
 #include <QJsonDocument>
+#include <QPlainTextEdit>
 #include <QMutex>
 #include <QQueue>
 #include <QWaitCondition>
@@ -185,7 +186,7 @@ void MainWindow::set_icons() {
     set_icons_from_settings();
     bool hide_url_test = !Configs::windowSettings->show_test_button;
     bool hide_start_button = !Configs::windowSettings->show_start_stop_button;
-    this->ui->url_test_button->setHidden(hide_url_test);
+      this->ui->url_test_button->setHidden(hide_url_test || findChild<QWidget*>("studioServerFilters"));
     this->ui->start_stop_button->setHidden(hide_start_button);
     StudioDesign::setPrimaryVisible(this,!hide_start_button);
 }
@@ -250,6 +251,13 @@ void MainWindow::changeEventTrigger(bool fontChange){
 
 void MainWindow::changeEvent(QEvent *event) {
   auto type = event->type();
+  if(type==QEvent::WindowStateChange && isMinimized() && property("fluxMinimize").toBool()){
+    QTimer::singleShot(0,this,[this]{
+      if(isMinimized() && tray && tray->isVisible() && QSystemTrayIcon::isSystemTrayAvailable()){
+        hide();setWindowState(windowState() & ~Qt::WindowMinimized);
+      }
+    });
+  }
   switch (type) {
   case QEvent::FontChange:
   case QEvent::StyleChange:
@@ -891,7 +899,14 @@ MainWindow::MainWindow(QWidget *parent)
   auto *studioVisualTimer=new QTimer(this); studioVisualTimer->setInterval(250);
   connect(studioVisualTimer,&QTimer::timeout,this,[this]{
     int phase=int(ui->start_stop_button->state());
-    if(isVisible()&&!isMinimized())StudioDesign::syncPrimaryButton(this,phase,ui->start_stop_button->isEnabled());
+    int displayPhase=phase;
+    if(isVisible()&&!isMinimized()){
+#ifdef Q_OS_WIN
+      if(appProxyPanel && (appProxyPanel->busy()||appProxyPanel->recovering()))displayPhase=2;
+#endif
+      setProperty("fluxCanStop",displayPhase!=0);
+      StudioDesign::syncPrimaryButton(this,displayPhase,ui->start_stop_button->isEnabled());
+    }
     int state=phase==1||phase==3?1:phase==2?2:property("fluxError").toBool()?3:0;
 #ifdef Q_OS_WIN
     if(appProxyPanel&&appProxyPanel->busy())state=appProxyPanel->active()?2:property("fluxError").toBool()?3:1;
@@ -1244,8 +1259,44 @@ MainWindow::MainWindow(QWidget *parent)
   ui->toolButton_server->setMenu(ui->menu_profiles);
   ui->toolButton_routing->setMenu(ui->menuRouting_Menu);
   ui->url_test_button->setMenu(ui->menuTest);
+  if(findChild<QWidget*>("studioServerFilters")){
+    ui->menu_profiles->addMenu(ui->menuTest);
+    ui->url_test_button->hide();
+  }
   ui->toolButton_update->setMenu(ui->fetch_tool);
   if(auto *menu=findChild<QMenu *>("studioSubscriptions")){
+    auto *changes=findChild<QPushButton*>("fluxChanges");
+    auto refreshSummary=[changes]{
+      auto g=Configs::profileManager->CurrentGroup();
+      changes->setVisible(g&&g->is_subscription);
+    };
+    connect(ui->tabWidget,&QTabWidget::currentChanged,changes,[changes,refreshSummary]{QTimer::singleShot(0,changes,refreshSummary);});
+    connect(Subscription::groupUpdater,&Subscription::GroupUpdater::asyncUpdateCallback,changes,refreshSummary,Qt::QueuedConnection);
+    QTimer::singleShot(0,changes,refreshSummary);
+    connect(changes,&QPushButton::clicked,this,[this]{
+      CHECK_SETTINGS_ACCESS_W
+      auto g=Configs::profileManager->CurrentGroup();if(!g||!g->is_subscription)return;
+      auto key=QString("flux/sub/%1/").arg(g->id);
+      auto store=Configs::windowSettings->settings();
+      auto last=g->getExtra()->sub_last_update;
+      auto failed=store.value(key+"failed").toLongLong();
+      auto summary=QJsonDocument::fromJson(store.value(key+"summary").toByteArray()).object();
+      auto stamp=[](qint64 t){return QDateTime::fromSecsSinceEpoch(t).toString("dd.MM.yyyy HH:mm");};
+      QDialog d(this);d.setWindowTitle("Подписка • "+g->name);d.resize(460,320);
+      auto *layout=new QVBoxLayout(&d);
+      if(failed && failed>=last)layout->addWidget(new QLabel("Ошибка обновления • "+stamp(failed)+"\nПрежний список сохранён."));
+      layout->addWidget(new QLabel(last?"Последнее успешное обновление • "+stamp(last):QString("Успешных обновлений пока нет")));
+      layout->addWidget(new QLabel(QString("Серверов в группе: %1").arg(g->profiles.size())));
+      if(last && summary["time"].toInteger()==last){
+        int count=summary["missing"].toInt();
+        layout->addWidget(new QLabel(QString("Больше нет в подписке: %1").arg(count)+(count>100?" (первые 100)":"")));
+        if(count){auto *names=new QPlainTextEdit;names->setReadOnly(true);layout->addWidget(names);
+          for(auto name:summary["names"].toArray())names->appendPlainText("−  "+name.toString());}
+      }
+      layout->addStretch();auto *refresh=new QPushButton("Обновить эту подписку");layout->addWidget(refresh);
+      connect(refresh,&QPushButton::clicked,&d,&QDialog::accept);
+      if(d.exec()==QDialog::Accepted && Configs::profileManager->CurrentGroup()==g)ui->menu_update_subscription->trigger();
+    });
     auto *addLink = new QAction(tr("Добавить по ссылке…"), menu);
     menu->insertAction(menu->actions().value(0), addLink);
     connect(addLink, &QAction::triggered, this, [this] {
@@ -1385,6 +1436,18 @@ skip_updater_hide:
   ui->stats_widget->addTab(appProxyPage, tr("Прокси приложений"));
   StudioDesign::syncAppSummary(this,appProxyPanel);
   StudioDesign::setAppModeState(this,appProxyPanel->active(),appProxyPanel->busy());
+  auto *quiet=findChild<QCheckBox*>("fluxQuiet");
+  quiet->setChecked(Configs::windowSettings->auto_hide);
+  connect(quiet,&QCheckBox::clicked,this,[this,quiet](bool on){
+    quiet->setChecked(!on);CHECK_SETTINGS_ACCESS_W
+    Configs::windowSettings->auto_hide=on;Configs::windowSettings->Save();quiet->setChecked(on);
+  });
+  auto *minimize=findChild<QCheckBox*>("fluxMinimize");
+  minimize->setChecked(prefs.value("flux/minimize",false).toBool());setProperty("fluxMinimize",minimize->isChecked());
+  connect(minimize,&QCheckBox::clicked,this,[this,minimize](bool on){
+    minimize->setChecked(!on);CHECK_SETTINGS_ACCESS_W
+    Configs::windowSettings->settings().setValue("flux/minimize",on);setProperty("fluxMinimize",on);minimize->setChecked(on);
+  });
   if(auto *login=findChild<QCheckBox*>("studioLogin")){
     login->setChecked(AutoRun_IsEnabled());
     connect(login,&QCheckBox::clicked,this,[this,login]{
@@ -2102,8 +2165,8 @@ skip_updater_hide:
   });
   TM_auto_update_subsctiption_Reset_Minute(Configs::dataStore->sub_auto_update);
 
-  if ((!Configs::dataStore->flag_tray) &&
-      (!Configs::windowSettings->auto_hide)) {
+  if ((!Configs::dataStore->flag_tray && !Configs::windowSettings->auto_hide) ||
+      !tray->isVisible() || !QSystemTrayIcon::isSystemTrayAvailable()) {
     if (Configs::windowSettings->save_geometry && Configs::windowSettings->maximized) {
       showMaximized();
     } else {
@@ -2137,6 +2200,23 @@ skip_updater_hide:
           tableModel->refresh();
       });
   set_searchBox();
+  if(auto *star=findChild<QPushButton*>("fluxStar")){
+    star->setToolTip("Добавить выбранные серверы в избранное или убрать их");
+    connect(star,&QPushButton::clicked,this,[this]{
+      CHECK_SETTINGS_ACCESS_W
+      auto ids=get_now_selected_list();
+      if(ids.isEmpty()){Fluxy::toast(this,"Выберите один или несколько серверов");return;}
+      auto prefs=Configs::windowSettings->settings();auto stars=prefs.value("flux/stars").toStringList();
+      bool remove=std::all_of(ids.begin(),ids.end(),[&](int id){return stars.contains(QString::number(id));});
+      for(int id:ids){auto key=QString::number(id);if(remove)stars.removeAll(key);else if(!stars.contains(key))stars<<key;}
+      prefs.setValue("flux/stars",stars);prefs.sync();
+      Fluxy::toast(this,prefs.status()!=QSettings::NoError?"Ошибка сохранения":remove?"Убрано из избранного":"Добавлено в избранное • ★ Выбор");
+    });
+    connect(findChild<QPushButton*>("fluxLatency"),&QPushButton::clicked,this,[this]{
+      auto group=Configs::profileManager->CurrentGroup();if(!group)return;
+      refresh_proxy_list_impl(-1,{GroupSortMethod::ByLatency,true,false});group->Save();
+    });
+  }
 
 #ifdef Q_OS_WIN
   if(appProxyPanel)appProxyPanel->startExtras(Configs::windowSettings->first_start);
@@ -2373,6 +2453,15 @@ void MainWindow::refresh_table_columns(){
 
 void MainWindow::dialog_message_impl(const QString &sender,
                                      const QString &info) {
+  if(sender=="SubUpdater" && (info.startsWith("summary:")||info.startsWith("failed-group:"))){
+    bool success=info.startsWith("summary:");auto data=info.mid(info.indexOf(':')+1).toUtf8();
+    int id=success?QJsonDocument::fromJson(data).object()["id"].toInt(-1):data.toInt();
+    auto g=Configs::profileManager->GetGroup(id);if(!g||!g->is_subscription)return;
+    auto store=Configs::windowSettings->settings();auto key=QString("flux/sub/%1/").arg(id);
+    if(success){store.remove(key+"failed");store.setValue(key+"summary",data);}
+    else store.setValue(key+"failed",QDateTime::currentSecsSinceEpoch());
+    return;
+  }
   // info
   if (info.contains("UpdateIcon")) {
     icon_status = -1;
@@ -2606,6 +2695,7 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
 
 void MainWindow::on_menu_basic_settings_triggered() {
   USE_DIALOG(DialogBasicSettings)
+  connect(dialog,&QDialog::finished,this,[this]{if(auto *box=findChild<QCheckBox*>("fluxQuiet"))box->setChecked(Configs::windowSettings->auto_hide);});
 }
 
 void MainWindow::on_menu_information_triggered() { USE_DIALOG(InfoDialog) }
@@ -3509,6 +3599,11 @@ void MainWindow::refresh_proxy_list_impl(const int &id,
             auto pr_b = Configs::profileManager->GetProfile(b);
             auto method = groupSortAction.method;
 
+            if(method==GroupSortMethod::ByLatency){
+              const int x=pr_a?pr_a->latencyInt:0,y=pr_b?pr_b->latencyInt:0;
+              if(x<=0||y<=0)return x>0;
+              return groupSortAction.descending?x>y:x<y;
+            }
             if (pr_a != nullptr){
             if (method == GroupSortMethod::ByType) {
               ms_a = pr_a->type;
@@ -3516,8 +3611,6 @@ void MainWindow::refresh_proxy_list_impl(const int &id,
               ms_a = pr_a->name;
             } else if (method == GroupSortMethod::ByAddress) {
               ms_a = pr_a->DisplayAddress();
-            } else if (method == GroupSortMethod::ByLatency) {
-              ms_a = pr_a->full_test_report;
             } else if (method == GroupSortMethod::ByTotalData) {
               auto tr = pr_a->traffic_data;
               if (tr != nullptr){
@@ -3536,8 +3629,6 @@ void MainWindow::refresh_proxy_list_impl(const int &id,
               ms_b = pr_b->name;
             } else if (method == GroupSortMethod::ByAddress) {
               ms_b = pr_b->DisplayAddress();
-            } else if (method == GroupSortMethod::ByLatency) {
-              ms_b = pr_b->full_test_report;
             } else if (method == GroupSortMethod::ByTotalData) {
               auto tr = pr_b->traffic_data;
               if (tr != nullptr){
@@ -3549,33 +3640,7 @@ void MainWindow::refresh_proxy_list_impl(const int &id,
             }
             }
             
-            auto get_latency_for_sort = [](int id) {
-              auto i = Configs::profileManager->GetProfileLatency(id);
-              if (i == 0)
-                i = 100000;
-              if (i < 0)
-                i = 99999;
-              return i;
-            };
-            if (groupSortAction.descending) {
-              if (groupSortAction.method == GroupSortMethod::ByLatency) {
-                if (ms_a.isEmpty() && ms_b.isEmpty()) {
-                  // compare latency if full_test_report is empty
-                  return get_latency_for_sort(a) > get_latency_for_sort(b);
-                }
-              }
-              return ms_a > ms_b;
-            } else {
-              if (groupSortAction.method == GroupSortMethod::ByLatency) {
-                auto int_a = Configs::profileManager->GetProfileLatency(a);
-                auto int_b = Configs::profileManager->GetProfileLatency(b);
-                if (ms_a.isEmpty() && ms_b.isEmpty()) {
-                  // compare latency if full_test_report is empty
-                  return get_latency_for_sort(a) < get_latency_for_sort(b);
-                }
-              }
-              return ms_a < ms_b;
-            }
+            return groupSortAction.descending?ms_a>ms_b:ms_a<ms_b;
           });
       break;
     }
@@ -4421,7 +4486,7 @@ void MainWindow::on_menu_clear_test_result_triggered(bool isSelected) {
 }
 
 void MainWindow::set_searchBox(){
-    bool searchbox_enabled = Configs::windowSettings->show_searchbox;
+    bool searchbox_enabled = Configs::windowSettings->show_searchbox || findChild<QWidget*>("studioServerFilters");
     auto dv = this->ui->data_view;
     auto sb = this->ui->searchBox;
     dv->blockSignals(searchbox_enabled);

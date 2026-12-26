@@ -10,6 +10,7 @@
 #include <QFileIconProvider>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QClipboard>
 namespace {
 void serverChoices(QComboBox *box,bool full=false){
  box->setMinimumContentsLength(18);box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -93,10 +94,11 @@ void AppProxyPanel::mini(){
  auto*t=new QTimer(w);connect(t,&QTimer::timeout,w,updateMini);updateMini();t->start(750);w->show();
 }
 
-void AppProxyPanel::library(){
+void AppProxyPanel::library(bool browsers){
  QDialog d(window);d.setWindowTitle("Fluxy • Библиотека приложений");d.resize(556,448);auto*v=new QVBoxLayout(&d);
  auto*bar=new QHBoxLayout;v->addLayout(bar);auto*q=new QLineEdit;q->setPlaceholderText("Название или путь");bar->addWidget(q,1);
  auto*cat=new QComboBox;cat->addItems({"Все","Выбранные","Игры","Браузеры","Мессенджеры","Медиа","Другое"});bar->addWidget(cat);
+ q->setClearButtonEnabled(true);if(browsers)cat->setCurrentText("Браузеры");
  auto*rows=new QListWidget;rows->setIconSize({24,24});v->addWidget(rows,1);
  auto*path=explain(v,"Выберите приложение");path->setMinimumWidth(420);
  auto*route=new QComboBox;route->addItem("Основной сервер",-1);serverChoices(route);v->addWidget(route);
@@ -104,6 +106,7 @@ void AppProxyPanel::library(){
  child->setChecked(prefs.value("flux/children").toBool());v->addWidget(child);
  auto*info=explain(v,"Источники — меню «Пуск», App Paths и добавленные правила.");
  auto*save=actionButton(v,"Добавить");save->setEnabled(false);
+ auto*drop=actionButton(v,"Убрать из прокси");drop->hide();
  auto refresh=[&]{
   auto*item=rows->currentItem();auto p=item?item->data(PathRole).toString():QString();
   path->setText(p.isEmpty()?"Выберите приложение":path->fontMetrics().elidedText(p,Qt::ElideMiddle,490));path->setToolTip(p);
@@ -111,6 +114,7 @@ void AppProxyPanel::library(){
   route->setPlaceholderText("Назначенный сервер удалён. Выберите другой");
   save->setText(busy()?"Сначала остановите проксирование":item&&item->data(FolderRole).toBool()?"Сохранить правило":"Добавить и сохранить правило");
   save->setEnabled(item&&!item->isHidden()&&!busy());
+  drop->setVisible(save->isEnabled()&&item->data(FolderRole).toBool());
  };
  auto filter=[&](QListWidgetItem*i){
   i->setHidden(!(i->text()+i->toolTip()).contains(q->text(),Qt::CaseInsensitive)||
@@ -142,7 +146,7 @@ void AppProxyPanel::library(){
   if(paths.isEmpty()){poll.stop();info->setText(QString("Найдено %1 • Категории определены по пути и имени EXE.").arg(rows->count()));}
  });poll.start(12);
  connect(save,&QPushButton::clicked,&d,[&]{
-  auto*i=rows->currentItem();if(!i||busy()||route->currentIndex()<0)return;
+  auto*i=rows->currentItem();if(!i||i->isHidden()||busy()||route->currentIndex()<0)return;
   auto p=i->data(PathRole).toString();
   if(!i->data(FolderRole).toBool()){
    if(!insertSelection(p,false)){info->setText("Файл недоступен или уже добавлен.");return;}
@@ -150,10 +154,20 @@ void AppProxyPanel::library(){
   }
   prefs.setValue(FluxRoutes::key(p),route->currentData());prefs.setValue("flux/children",child->isChecked());prefs.sync();updateSelectionStatus();d.accept();
  });
- d.exec();
+ connect(drop,&QPushButton::clicked,&d,[&]{
+  auto *item=rows->currentItem();if(!item||item->isHidden()||busy())return;
+  auto p=item->data(PathRole).toString();
+  for(int i=0;i<list->count();++i){
+   if(!equalPath(list->item(i)->data(PathRole).toString(),p))continue;
+   auto *rule=list->takeItem(i);
+   if(!writeSelection()){list->insertItem(i,rule);info->setText("Не удалось сохранить список программ.");return;}
+   delete rule;updateSelectionStatus();d.accept();return;
+  }
+ });
+ q->setFocus();d.exec();
 }
 
-void AppProxyPanel::diagnostics(){
+void AppProxyPanel::diagnostics(bool runNow){
  QDialog d(window);d.setWindowTitle("Fluxy • Диагностика");d.resize(520,442);
  auto*v=new QVBoxLayout(&d);
  explain(v,"Проверка отправит DNS-запрос для github.com и запрос к настроенному тестовому адресу через текущий сервер. IP проверяется отдельно.");
@@ -163,6 +177,7 @@ void AppProxyPanel::diagnostics(){
  explain(v,"Стабильность за 30 дней   •   Успешные тесты");
  auto*log=new QListWidget;v->addWidget(log,1);
  auto*exportBtn=actionButton(v,"Сохранить обезличенный отчёт");
+ auto*copy=actionButton(v,"Скопировать отчёт без адресов и имён");
  int total=0,good=0,s=-1,n=-1,l=-1;
  auto display=[&]{
   log->clear();total=good=0;auto table=Fluxy::samples(history.days);
@@ -175,7 +190,7 @@ void AppProxyPanel::diagnostics(){
  auto port=[this](){return active()?int(Port):Configs::dataStore->inbound_socks_port;};
  connect(run,&QPushButton::clicked,&d,[&]{
   if(Configs::dataStore->started_id<0){server->setText("Сначала подключитесь к серверу.");return;}
-  run->setEnabled(false);s=n=l=-1;int id=Configs::dataStore->started_id;
+  run->setEnabled(false);copy->setEnabled(false);exportBtn->setEnabled(false);s=n=l=-1;int id=Configs::dataStore->started_id;
   server->setText("Сервер   •   идёт проверка…");dns->setText("DNS   •   ожидание…");local->setText("Локальный SOCKS5   •   ожидание…");
   auto started=QDateTime::currentMSecsSinceEpoch();
   auto*job=new QTimer(&d);
@@ -194,7 +209,7 @@ void AppProxyPanel::diagnostics(){
    if(s<0)server->setText("Сервер   •   истекло время проверки");
    if(n<0)dns->setText("DNS   •   время ожидания истекло");
    if(l<0)local->setText("SOCKS5   •   время ожидания истекло");
-   job->stop();job->deleteLater();run->setEnabled(true);
+   job->stop();job->deleteLater();run->setEnabled(true);copy->setEnabled(true);exportBtn->setEnabled(true);
   });job->start(200);
  });
  connect(ip,&QPushButton::clicked,&d,[&]{
@@ -212,9 +227,12 @@ void AppProxyPanel::diagnostics(){
    });
   }
  });
+ auto report=[&]{return QJsonDocument(Fluxy::report(Configs::dataStore->started_id>=0,list->count(),n,l,s,total,good)).toJson();};
+ connect(copy,&QPushButton::clicked,&d,[&]{QApplication::clipboard()->setText(QString::fromUtf8(report()));copy->setText("Отчёт скопирован");});
+ if(runNow)QTimer::singleShot(0,run,&QPushButton::click);
  connect(exportBtn,&QPushButton::clicked,&d,[&]{
   auto path=QFileDialog::getSaveFileName(&d,"Без адресов, имён и ключей","Fluxy-report.json","JSON (*.json)");
-  if(!path.isEmpty()&&!writeFile(path,QJsonDocument(Fluxy::report(Configs::dataStore->started_id>=0,list->count(),n,l,s,total,good)).toJson()))QMessageBox::warning(&d,"Fluxy","Не удалось записать файл");
+  if(!path.isEmpty()&&!writeFile(path,report()))QMessageBox::warning(&d,"Fluxy","Не удалось записать файл");
  });d.exec();
 }
 
