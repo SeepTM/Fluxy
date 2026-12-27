@@ -1,0 +1,8 @@
+Fluxy 5.11.28.17
+
+- Исправлена работа Discord (голос и демонстрация экрана) в режиме App-Only TUN:
+  - переключён стек TUN на system (вместо gvisor);
+  - уменьшен MTU до 1280 для стабильной передачи крупных UDP/SRTP-пакетов без фрагментации;
+  - включены endpoint_independent_nat (Full-Cone NAT) и udp_timeout 5m;
+  - добавлен прямой обход для winws.exe, winws2.exe и goodbyedpi.exe.
+- Добавлена автоматическая очистка временных папок .fluxy-update-* и старых авто-бэкапов Fluxy-Backup-YYYYMMDD-HHMMSS-* через 3 секунды после успешного запуска.

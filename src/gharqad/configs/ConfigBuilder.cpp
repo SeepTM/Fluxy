@@ -2063,6 +2063,10 @@ skip_multiple_jobs:
     if (appTun) {
       tunInbound["auto_route"] = true;
       tunInbound["strict_route"] = false;
+      tunInbound["stack"] = QStringLiteral("system");
+      tunInbound["mtu"] = 1280;
+      tunInbound["endpoint_independent_nat"] = true;
+      tunInbound["udp_timeout"] = QStringLiteral("5m");
       auto exclude = tunInbound["route_exclude_address"].toArray();
       const QStringList lanCidrs = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4"};
       for (const auto &cidr : lanCidrs) {
@@ -2214,6 +2218,12 @@ skip_multiple_jobs:
     auto routeRules = status->xrayRuntime.transportRules;
 #ifdef Q_OS_WIN
     if (appTun) {
+      routeRules.prepend(QJsonObject{
+          {"inbound", QJsonArray{"tun-in"}},
+          {"process_name", QJsonArray{"winws.exe", "winws2.exe", "goodbyedpi.exe"}},
+          {"action", "route"},
+          {"outbound", "direct"},
+      });
       routeRules.prepend(QJsonObject{{"inbound", QJsonArray{"tun-in"}}, {"port", 53}, {"action", "hijack-dns"}});
       routeRules.prepend(QJsonObject{{"inbound", QJsonArray{"tun-in"}}, {"protocol", "dns"}, {"action", "hijack-dns"}});
       routeRules.prepend(QJsonObject{{"inbound", QJsonArray{"tun-in"}}, {"action", "sniff"}});

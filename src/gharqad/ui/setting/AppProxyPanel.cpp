@@ -799,10 +799,29 @@ void AppProxyPanel::updateCompact(bool on){
     if(auto *brand=side->findChild<QLabel*>("studioBrand"))brand->setHidden(on);
     if(auto *mark=side->findChild<QLabel*>("studioMark"))mark->setHidden(on);
 }
-namespace {bool applyBackdrop(QWidget*,bool,bool);}
+namespace {
+bool applyBackdrop(QWidget*,bool,bool);
+void cleanupUpdateLeftovers(){
+    const QDir root(folder());
+    const QRegularExpression autoBackup(QStringLiteral("^Fluxy-Backup-\\d{8}-\\d{6}-.+$"));
+    const auto entries = root.entryInfoList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+    for (const auto &info : entries) {
+        if (info.isSymLink()) continue;
+#ifdef Q_OS_WIN
+        const DWORD attrs = GetFileAttributesW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(info.absoluteFilePath()).utf16()));
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+#endif
+        const QString name = info.fileName();
+        if (name.startsWith(QStringLiteral(".fluxy-update-")) || autoBackup.match(name).hasMatch()) {
+            QDir(info.absoluteFilePath()).removeRecursively();
+        }
+    }
+}
+}
 void AppProxyPanel::optionsSetup(){
     if(fluxPrefs().value("flux/mica",false).toBool())
         QTimer::singleShot(0,this,[this]{applyBackdrop(window,true,fluxPrefs().value("flux/light").toBool());});
+    QTimer::singleShot(3000,this,[]{cleanupUpdateLeftovers();});
     readyCore=window->property("studioCoreReady").toBool();
     for(QWidget*area:QList<QWidget*>{this,list->viewport(),list,window}){
         area->setAcceptDrops(true);area->installEventFilter(this);

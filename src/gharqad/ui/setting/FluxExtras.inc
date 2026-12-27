@@ -402,7 +402,7 @@ void AppProxyPanel::toolsDialog(){
   auto*c=new QCheckBox("Проверять раз в день");c->setChecked(fluxPrefs().value("flux/check",true).toBool());v->addWidget(c);
   auto*automatic=new QCheckBox("Загружать и устанавливать при выходе из Fluxy");
   automatic->setChecked(fluxPrefs().value("flux/autoInstall",true).toBool());automatic->setEnabled(c->isChecked());v->addWidget(automatic);
-  explain(v,"Перед установкой Fluxy сохранит копию программы и настроек в папке Fluxy-Backup рядом с Fluxy.exe.");
+  explain(v,"Перед установкой Fluxy создаёт временную копию для отката. После успешного запуска новой версии временные файлы и авто-бэкапы удаляются автоматически.");
   connect(c,&QCheckBox::toggled,automatic,&QWidget::setEnabled);
   connect(automatic,&QCheckBox::toggled,&d,[](bool on){fluxPrefs().setValue("flux/autoInstall",on);});
  connect(c,&QCheckBox::toggled,&d,[](bool on){fluxPrefs().setValue("flux/check",on);});
