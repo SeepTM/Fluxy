@@ -6,7 +6,9 @@
 #include <nekobox/configs/proxy/V2RayStreamSettings.hpp>
 #include <nekobox/configs/proxy/includes.h>
 #include <nekobox/configs/sub/GroupUpdater.hpp>
-#include <nekobox/configs/sub/HappDecrypt.hpp>
+#include <nekobox/configs/sub/PasteInput.hpp>
+#include <QScopeGuard>
+#include <QElapsedTimer>
 #include <nekobox/dataStore/ProfileFilter.hpp>
 #include <nekobox/dataStore/Utils.hpp>
 #include <nekobox/dataStore/HTTPRequestHelper.hpp>
@@ -432,11 +434,20 @@ static QJsonObject convertV2RayNToSingBox(const QJsonObject &v2rayn) {
 
   auto security = streamSettings["security"].toString();
   auto network = streamSettings["network"].toString();
-  if (network.isEmpty()) network = "tcp";
+  if (network.isEmpty() || network=="raw") network = "tcp";
+  if(network=="h2")network="http";
+  if(!QStringList{"tcp","ws","http","grpc","httpupgrade","splithttp","xhttp"}.contains(network)){
+    MW_show_log(QObject::tr("Неизвестный транспорт Xray. Запись пропущена."));
+    return {};
+  }
 
   if (security == "tls" || security == "reality" || security == "xtls") {
     QJsonObject tls;
     tls["enabled"] = true;
+    const auto tlsOptions=streamSettings["tlsSettings"].toObject();
+    if(tlsOptions["allowInsecure"].toBool()){
+      MW_show_log(QObject::tr("В конфигурации запрошено отключение проверки TLS. Проверка остаётся включённой."));
+    }
     auto sni = streamSettings["sni"].toString();
     if (sni.isEmpty()) {
       auto sObj = streamSettings["tlsSettings"].toObject();
@@ -493,7 +504,10 @@ static QJsonObject convertV2RayNToSingBox(const QJsonObject &v2rayn) {
     auto ws = streamSettings["wsSettings"].toObject();
     transport["path"] = ws["path"].toString();
     auto headers = ws["headers"].toObject();
-    transport["host"] = ws["host"].toString(headers["Host"].toString());
+    transport["host"] = ws["host"].toString(headers["Host"].toString(headers["host"].toString()));
+    transport["headers"]=headers;
+    transport["max_early_data"]=ws["maxEarlyData"].toInt();
+    transport["early_data_header_name"]=ws["earlyDataHeaderName"].toString();
   } else if (network == "grpc") {
     auto grpc = streamSettings["grpcSettings"].toObject();
     transport["service_name"] = grpc["serviceName"].toString();
@@ -501,17 +515,22 @@ static QJsonObject convertV2RayNToSingBox(const QJsonObject &v2rayn) {
     auto h2 = streamSettings["httpSettings"].toObject();
     transport["path"] = h2["path"].toString();
     auto hosts = h2["host"].toArray();
-    if (!hosts.isEmpty()) transport["host"] = hosts[0].toString();
+    if (!hosts.isEmpty()) transport["host"] = hosts;
+    else transport["host"]=h2["host"].toString();
+    transport["method"]=h2["method"].toString();
   } else if (network == "httpupgrade") {
     auto s = streamSettings["httpupgradeSettings"].toObject();
     transport["path"] = s["path"].toString();
     transport["host"] = s["host"].toString();
   } else if (network == "splithttp") {
     auto s = streamSettings["splithttpSettings"].toObject();
+    transport["type"]="xhttp";
+    transport["mode"]=s["mode"].toString();
     transport["path"] = s["path"].toString();
     transport["host"] = s["host"].toString();
   } else if (network == "xhttp") {
     auto s = streamSettings["xhttpSettings"].toObject();
+    if(s["extra"].isObject())transport["extra"]=s["extra"];
     transport["path"] = s["path"].toString();
     transport["host"] = s["host"].toString();
     transport["mode"] = s["mode"].toString();
@@ -748,7 +767,10 @@ static QJsonObject sanitizeSingBoxConfig(const QJsonObject &json) {
 
 void RawUpdater::update(const QString &str3) {
   // Base64 encoded subscription
-  QList<QString> stack = {str3};
+  if(str3.size()>MaxPayload || str3.contains(QChar::Null))return;
+  int remaining=MaxRecords+1;
+  qsizetype budget=MaxPayload*4;
+  QList<QString> stack = {str3.trimmed()};
   QString str;
 
   std::shared_ptr<Configs::ProxyEntity> ent;
@@ -832,6 +854,10 @@ void RawUpdater::update(const QString &str3) {
 ret_loop:
   if (stack.size() != 0) {
     str = stack.takeFirst();
+    if(--remaining<0 || (budget-=str.size())<0 || stack.size()>MaxRecords ||
+       proxies.size()>MaxRecords || xrayNodes.size()>MaxRecords){
+      proxies.clear();ignore_map.clear();return;
+    }
   } else {
     for (const auto &node : xrayNodes)
       updateSingBox(QJsonObject{{"outbounds", QJsonArray{node.config}}}, node.label);
@@ -839,11 +865,18 @@ ret_loop:
   }
 
   {
-    int i = 32;
+    int i = 4;
   loop:
     if (i > 0) {
-      if (auto str2 = DecodeB64IfValid(str); !str2.isEmpty()) {
-        str = str2;
+      auto encoded=str;
+      if(!str.contains("://") && !str.contains('{') && !str.contains(':')){
+        encoded.remove(QRegularExpression("\\s+"));
+        encoded.replace('-','+').replace('_','/');
+        if(encoded.size()%4==2)encoded+="==";
+        else if(encoded.size()%4==3)encoded+="=";
+      }
+      if (auto str2 = DecodeB64IfValid(encoded); !str2.isEmpty()) {
+        str = str2.trimmed();
         i--;
         goto loop;
       }
@@ -851,6 +884,8 @@ ret_loop:
   }
 
 
+  if(str.isEmpty() || str.contains(QChar::Null))goto ret_loop;
+  if(str.count('\n')>50000 || str.size()>MaxPayload){proxies.clear();ignore_map.clear();return;}
   int scheme_index ;
   QString scheme;
 
@@ -905,12 +940,15 @@ ret_loop:
   json_ok = error.error == error.NoError;
   if (json_ok) {
     if (jsonDocument.isArray()) {
+      if(jsonDocument.array().size()>MaxRecords){proxies.clear();ignore_map.clear();return;}
       for (auto i : jsonDocument.array()) {
         if (i.isObject()) {
           auto json = i.toObject();
           if (errorEnvelope(json)) continue;
           if (json.contains("proxy")) {
             stack << json["proxy"].toString();
+          } else if(remoteNode(json)) {
+            updateSingBox(QJsonObject{{"outbounds",QJsonArray{json}}});
           } else if (json.contains("outbounds") || json.contains("endpoints")) {
             auto remarks = json["remarks"].toString();
             if (json.contains("inbounds") || json.contains("routing") ||
@@ -964,7 +1002,7 @@ ret_loop:
 
   if (scheme_index == -1){
     // Clash
-    if (updateClash(str)) {
+    if (str.contains(QRegularExpression(R"((?m)^\s*proxies\s*:)")) && updateClash(str)) {
       goto ret_loop;
     }
 
@@ -1028,16 +1066,7 @@ parse_json:
     goto ret_loop;
   }
 
-  if (scheme == "happ") {
-    auto decrypted = HappDecrypt::decryptLink(str);
-    if (!decrypted.isEmpty()) {
-      MW_show_log("<<<<<<<< " + QObject::tr("Decrypted happ:// link"));
-      stack << decrypted;
-    } else {
-      MW_show_log("<<<<<<<< " + QObject::tr("Failed to decrypt happ:// link"));
-    }
-    goto ret_loop;
-  }
+  if (scheme == "happ" || scheme=="extracore" || scheme=="custom" || scheme=="https") goto ret_loop;
 
   bool quic_enabled = false;
 
@@ -1146,12 +1175,10 @@ bool ResolveSingBoxDetours(QList<SingBoxItem> &items) {
     auto it = byTag.constFind(detour);
     if (it == byTag.constEnd()) {
       if (detour != "direct") {
-        MW_show_log("[Chain] " + items[i].tag + ": detour \"" + detour +
-                    "\" is not a profile of this config, ignored");
+        MW_show_log("[Chain] Unknown detour ignored");
       }
     } else if (it.value() == i) {
-      MW_show_log("[Chain] " + items[i].tag +
-                  ": detour points at itself, ignored");
+      MW_show_log("[Chain] Self reference ignored");
     } else {
       items[i].next = it.value();
     }
@@ -1161,9 +1188,7 @@ bool ResolveSingBoxDetours(QList<SingBoxItem> &items) {
     QList<int> path;
     for (int cur = i; cur >= 0; cur = items[cur].next) {
       if (path.contains(cur)) {
-        QStringList tags;
-        for (int k : path) tags << items[k].tag;
-        MW_show_log("[Chain] detour loop " + tags.join(" -> ") + ", ignored");
+        MW_show_log("[Chain] Detour loop ignored");
         for (int k : path) items[k].next = -1;
         break;
       }
@@ -1423,8 +1448,7 @@ void RawUpdater::FinalizeChains() {
         ids << id;
       }
       if (ids.size() != chain.hops.size()) {
-        MW_show_log("[Chain] " + chain.ent->name +
-                    ": a hop was not stored, the chain is skipped");
+        MW_show_log("[Chain] A hop was not stored, the chain is skipped");
         continue;
       }
       chain.ent->unlock(chain.ent->ChainBean())->list = ids;
@@ -1474,7 +1498,7 @@ void RawUpdater::FinalizeChains() {
                                                 ent)) {
       candidates.first().value() = true;
       replaced = true;
-      MW_show_log("[Chain] " + ent->name + ": hops updated");
+      MW_show_log("[Chain] Hops updated");
     }
     if (replaced) {
       proxies.removeOne(ent);
@@ -1583,8 +1607,17 @@ static bool ParseClashEch(Configs::V2rayStreamSettings *stream,
 // https://wiki.metacubex.one/en/config/proxies
 bool RawUpdater::updateClash(const QString &str) {
   try {
+    // Disable YAML aliases/tags and bound nesting before invoking yaml-cpp.
+    if(str.contains(QRegularExpression(R"((?:^|[\s,\[\{])(?:[&*!][^\s]+))")))return true;
+    int depth=0;
+    for(auto c:str){
+      if(c=='[' || c=='{'){if(++depth>64)return true;}
+      else if(c==']' || c=='}')depth=qMax(0,depth-1);
+    }
+    if(str.contains(QRegularExpression(R"((?m)^[ \t]{129})")))return true;
     YAML::Node yaml_node = YAML::Load(str.toStdString());
     YAML::Node proxies   = yaml_node["proxies"];
+    if(!proxies.IsSequence() || proxies.size()>MaxRecords)return true;
     if (proxies.IsNull()){
       return false;
     }
@@ -2027,7 +2060,7 @@ bool RawUpdater::updateClash(const QString &str) {
 }
 
 bool RawUpdater::AddProxy(std::shared_ptr<Configs::ProxyEntity> ent){
-  if (!ent || !ent->isValid()) return false;
+  if (!ent || !ent->isValid() || ent->type=="extracore") return false;
   if ((ent->type=="socks" || ent->type=="http" || ent->type=="trojan" ||
        ent->type=="shadowsocks" || ent->type=="vless" || ent->type=="vmess") &&
       (ent->serverAddress.trimmed().isEmpty() || ent->serverPort<1 || ent->serverPort>65535))
@@ -2042,6 +2075,82 @@ bool RawUpdater::AddProxy(std::shared_ptr<Configs::ProxyEntity> ent){
   }
 };
 
+static QMutex importMutex;
+
+static void removeExactDuplicates(RawUpdater &parser){
+  if(!parser.chain_imports.isEmpty() || parser.proxies.size()<2)return;
+  decltype(parser.proxies) unique;
+  Configs::ProfileFilter::Uniq(parser.proxies,unique,false,false);
+  parser.proxies=std::move(unique);
+}
+
+void GroupUpdater::ImportPaste(const QString &text,bool remote,
+    const std::function<void(std::shared_ptr<Configs::Group>)> &after,
+    const std::function<void()> &finish){
+  auto fail=[finish](QString error){subscriptionError(error);if(finish)finish();};
+  if(remote){
+    const auto url=canonicalLink(text);
+    if(url.isEmpty())return fail(tr("Не удалось прочитать адрес HTTPS."));
+    std::shared_ptr<Configs::Group> match;
+    for(const auto &[id,g]:Configs::profileManager->groups){
+      if(!g || !g->is_subscription || canonicalLink(g->getExtra()->url)!=url)continue;
+      if(g->archive || match)return fail(tr("Найдены несколько групп или архивная подписка. Выберите группу вручную."));
+      match=g;
+    }
+    auto create=[](bool *ok,bool *add,const QString&){*ok=*add=true;return QString{};};
+    if(match){
+      AsyncUpdateGroup(match,[after](auto group){
+        after(group);
+        MW_dialog_message("SubUpdater","select-group:"+QString::number(group->id));
+      },create,finish);
+    }else{
+      // Adding an arbitrary URL never opts it into device identification.
+      runOnNewThread([=,this]{
+        int gid=-1;
+        Update([&](auto group){
+          gid=group->id;
+          after(group);
+        },url,-1,true,true,{},{},!isBuzzHost(QUrl(url)));
+        if(gid>=0)MW_dialog_message("SubUpdater","select-group:"+QString::number(gid));
+        emit asyncUpdateCallback(gid);
+        if(finish)finish();
+      });
+    }
+    return;
+  }
+  const int destination=Configs::dataStore->current_group;
+  runOnNewThread([=,this]{
+    auto done=qScopeGuard([&]{if(finish)finish();});
+    QMutexLocker lock(&importMutex);
+    auto group=Configs::profileManager->GetGroup(destination);
+    if(!group || group->archive || group->is_subscription){
+      group=nullptr;
+      for(const auto &[id,g]:Configs::profileManager->groups)
+        if(g && !g->archive && !g->is_subscription && g->name=="Импорт"){group=g;break;}
+    }
+    RawUpdater parser;
+    if(group)for(auto id:group->profiles){
+      if(auto p=Configs::profileManager->GetProfile(id))parser.ignore_map[Configs::ProfileFilterKey(p,false)]=false;
+    }
+    parser.update(text);
+    removeExactDuplicates(parser);
+    if(parser.proxies.size()>MaxRecords)return subscriptionError(tr("Слишком много серверов."));
+    if(parser.proxies.isEmpty() && !parser.ignore_map.values().contains(true))
+      return subscriptionError(tr("Нет поддерживаемых серверов. Проверьте формат и параметры."));
+    if(!group){
+      group=Configs::ProfileManager::NewGroup();group->name="Импорт";
+      if(!Configs::profileManager->AddGroup(group))return subscriptionError(tr("Не удалось создать группу."));
+    }
+    parser.gid_add_to=group->id;
+    const auto before=group->profiles.size();
+    if(!Configs::profileManager->AddProfileBatch(parser.proxies,group->id,true))
+      return subscriptionError(tr("Не удалось сохранить серверы."));
+    parser.FinalizeChains();
+    MW_dialog_message("SubUpdater",QString("local-import:%1:%2:%3").arg(group->id).arg(group->profiles.size()-before).arg(group->profiles.size()));
+    emit asyncUpdateCallback(group->id);
+  });
+}
+
 void GroupUpdater::AsyncUpdateGroup(
     std::shared_ptr<Configs::Group> group,
     const std::function<void(std::shared_ptr<Configs::Group>)> PreFinishJob,
@@ -2052,7 +2161,6 @@ void GroupUpdater::AsyncUpdateGroup(
 ){
     if (group->is_subscription){
         bool send_hwid;
-        QString custom_hwid;
         auto extra = group->getExtra();
         bool custom_payload = extra->enable_custom_payload;
         if (custom_payload && updater != nullptr){
@@ -2065,13 +2173,11 @@ void GroupUpdater::AsyncUpdateGroup(
         bool headers_enabled;
         if ((headers_enabled = extra->enable_custom_headers)){
             send_hwid = extra->enable_hwid;
-            custom_hwid = extra->custom_hwid;
         } else {
             send_hwid = Configs::dataStore->sub_send_hwid;
-            custom_hwid = Configs::dataStore->sub_custom_hwid_params;
         }
         QMap<QString, QString> headers;
-        if (send_hwid && Configs::dataStore->sub_send_hwid && !isBuzzHost(QUrl(extra->url))) headers = Configs_network::GetHWID(custom_hwid);
+        // Never accept a device identity from a custom request header.
         if (headers_enabled){
             for (auto [key, value] : asKeyValueRange(extra->custom_headers)){
                 headers.insert(key, value.toString());
@@ -2120,6 +2226,7 @@ void GroupUpdater::AsyncUpdate(
       auto extra = group->getExtraUnlocked();
 
       extra->url = content;
+      if(no_hwid){extra->enable_custom_headers=true;extra->enable_hwid=false;}
       gid = group->id;
     }
     bool completed = false;
@@ -2152,6 +2259,7 @@ void GroupUpdater::Update(
     const QMap<QString, QString> &headers,
     const QByteArray & array, bool no_hwid) {
   //
+  QMutexLocker lock(&importMutex);
   Configs::dataStore->imported_count = 0;
   auto rawUpdater = std::make_unique<RawUpdater>();
   rawUpdater->gid_add_to = _sub_gid;
@@ -2163,21 +2271,16 @@ void GroupUpdater::Update(
   auto content = _str.trimmed();
 
   if (content.startsWith("happ://")) {
-    auto decrypted = HappDecrypt::decryptLink(content);
-    if (!decrypted.isEmpty()) {
-      MW_show_log("<<<<<<<< " + QObject::tr("Decrypted happ:// link"));
-      content = decrypted;
-      asURL = true;
-    } else {
-      MW_show_log("<<<<<<<< " + QObject::tr("Failed to decrypt happ:// link"));
-      return;
-    }
+    const auto parsed=parsePaste(content);
+    if(!parsed.remote)return subscriptionError(QObject::tr("Требуется открытый адрес HTTPS."));
+    content=parsed.text;
+    asURL=true;
   }
 
   auto originalUrl = content;
   auto group = Configs::profileManager->GetGroup(_sub_gid);
-  if (group != nullptr && group->archive)
-    return;
+  if (_sub_gid>=0 && (!group || group->archive))
+    return subscriptionError(QObject::tr("Группа недоступна."));
 
   //
   if (asURL) {
@@ -2187,50 +2290,103 @@ void GroupUpdater::Update(
                 QObject::tr("Requesting subscription: %1").arg(groupName));
 
     const bool buzz = isBuzzHost(endpoint);
-    if (!endpoint.isValid() || endpoint.host().isEmpty() ||
-        (endpoint.scheme() != "https" && endpoint.scheme() != "http"))
-      return subscriptionError(QObject::tr("Проверьте адрес подписки HTTP или HTTPS."));
-    cpr::Session session;
-    if (buzz) {
-      if (!buzzEndpoint(endpoint))
-        return subscriptionError(QObject::tr("Скопируйте прямую ссылку на подписку в личном кабинете провайдера."));
-      const bool allowed = allowDevice(Configs::dataStore->sub_send_hwid, no_hwid, true,
-          Configs::windowSettings && Configs::windowSettings->settings().value("flux/buzzId",false).toBool());
-      if (!allowed) permissionHint = no_hwid
-          ? QObject::tr(" В группе запрещён ID устройства. Проверьте настройки заголовков группы.")
-          : QObject::tr(" Buzz может требовать ID. В меню «Подписки» разрешите «ID установки для Buzz» и повторите обновление.");
-      const auto id = allowed ? buzzInstallationId() : QByteArray{};
-      if (allowed && id.isEmpty())
-        return subscriptionError(QObject::tr("Не удалось прочитать или сохранить ID установки рядом с Fluxy.exe."));
-      Configs_network::BuildSession(endpoint.toString(QUrl::FullyEncoded), false, session,
-          buzzHeaders(NKR_DEFAULT_VERSION, id, QSysInfo::productType() == "windows" ? "Windows" : QSysInfo::productType(), QSysInfo::productVersion()));
+    if (canonicalLink(content).isEmpty())
+      return subscriptionError(QObject::tr("Для загрузки требуется корректная ссылка HTTPS."));
+    QByteArray body;
+    bool tooLarge=false;
+    qsizetype received=0;
+    QElapsedTimer timer;
+    timer.start();
+    cpr::Response reply;
+    auto address=canonicalLink(content);
+    QSet<QString> visited;
+    for(;;){
+      visited.insert(address);
+      body.clear();
+      cpr::Session session;
+      if (buzz) {
+        if (!buzzEndpoint(endpoint))
+          return subscriptionError(QObject::tr("Скопируйте прямую ссылку на подписку в личном кабинете провайдера."));
+        const bool allowed = allowDevice(Configs::dataStore->sub_send_hwid, no_hwid, true,
+            Configs::windowSettings && Configs::windowSettings->settings().value("flux/buzzId",false).toBool());
+        if (!allowed) permissionHint = no_hwid
+            ? QObject::tr(" В группе запрещён ID устройства. Проверьте настройки заголовков группы.")
+            : QObject::tr(" Buzz может требовать ID. В меню «Подписки» разрешите «ID установки для Buzz» и повторите обновление.");
+        const auto id = allowed ? buzzInstallationId() : QByteArray{};
+        if (allowed && id.isEmpty())
+          return subscriptionError(QObject::tr("Не удалось прочитать или сохранить ID установки рядом с Fluxy.exe."));
+        Configs_network::BuildSession(endpoint.toString(QUrl::FullyEncoded), false, session,
+            buzzHeaders(NKR_DEFAULT_VERSION, id, QSysInfo::productType() == "windows" ? "Windows" : QSysInfo::productType(), QSysInfo::productVersion()));
+      } else {
+        const bool allowed=allowDevice(Configs::dataStore->sub_send_hwid,no_hwid,false,false);
+        auto safe=filteredHeaders(headers,false);
+        for(auto it=safe.begin();it!=safe.end();){
+          const auto key=it.key().trimmed().toLower();
+          if(key=="host" || key=="user-agent" || key=="content-length" || key=="transfer-encoding" ||
+             key=="proxy-authorization" || key.contains(':'))it=safe.erase(it);
+          else ++it;
+        }
+        safe.insert("User-Agent","Fluxy/" NKR_DEFAULT_VERSION);
+        Configs_network::BuildSession(address, allowed, session, safe, array);
+      }
       session.SetVerifySsl(cpr::VerifySsl{true});
       session.SetRedirect(cpr::Redirect{false});
-    } else {
-      const bool allowed=allowDevice(Configs::dataStore->sub_send_hwid,no_hwid,false,false);
-      Configs_network::BuildSession(content, allowed, session, filteredHeaders(headers,allowed), array);
+      const auto ms=25000-timer.elapsed();
+      if(ms<=0)return subscriptionError(QObject::tr("Время загрузки истекло."));
+      session.SetTimeout(cpr::Timeout{long(ms)});
+      session.SetConnectTimeout(cpr::ConnectTimeout{8000});
+      session.SetWriteCallback(cpr::WriteCallback{[&](std::string_view chunk,intptr_t){
+        if(chunk.size()>size_t(MaxPayload-received)){tooLarge=true;return false;}
+        received+=chunk.size();
+        body.append(chunk.data(),qsizetype(chunk.size()));return true;
+      }});
+      reply = session.Get();
+      if(tooLarge || reply.text.size()>MaxPayload)return subscriptionError(QObject::tr("Ответ больше 4 МБ. Список сохранён."));
+      if (reply.error)
+        return subscriptionError(QObject::tr("Ошибка сети при загрузке подписки. Серверы сохранены."));
+      const auto code=reply.status_code;
+      if(code<300 || code>=400)break;
+      if(buzz || !array.isEmpty() || (code!=301 && code!=302 && code!=303 && code!=307 && code!=308))
+        return subscriptionError(QObject::tr("Перенаправление заблокировано. Нужна прямая ссылка HTTPS.")+permissionHint);
+      QString location;
+      for(const auto &[key,val]:reply.header)
+        if(QString::fromStdString(key).compare("Location",Qt::CaseInsensitive)==0)
+          location=QString::fromStdString(val);
+      const auto next=safeRedirect(QUrl(address),location);
+      if(next.isEmpty())return subscriptionError(QObject::tr("Переход на другой адрес или небезопасную ссылку запрещён. Вставьте прямую ссылку HTTPS."));
+      if(visited.size()>=4 || visited.contains(next))
+        return subscriptionError(QObject::tr("Цикл или слишком много перенаправлений."));
+      address=next;
     }
-    auto reply = session.Get();
-    if (reply.error)
-      return subscriptionError(QObject::tr("Ошибка сети при загрузке подписки. Серверы сохранены."));
-    if (buzz && reply.status_code >= 300 && reply.status_code < 400)
-        return subscriptionError(QObject::tr("Сервер перенаправил запрос. Проверьте срок действия подписки и лимит устройств.") + permissionHint);
-    if (reply.status_code < 200 || reply.status_code >= 300)
+    if(reply.status_code==401 || reply.status_code==403)
+      return subscriptionError(QObject::tr("Доступ запрещён. Проверьте авторизацию, срок подписки и лимит устройств.")+permissionHint);
+    if(reply.status_code==404 || reply.status_code==410)
+      return subscriptionError(QObject::tr("Ссылка недействительна или устарела."));
+    if(reply.status_code==429)
+      return subscriptionError(QObject::tr("Запросы ограничены. Повторите позже."));
+    if (reply.status_code != 200)
       return subscriptionError(QObject::tr("Подписка недоступна (HTTP %1). Серверы сохранены.").arg(reply.status_code) + permissionHint);
-    Configs_network::HTTPResponse resp{{}, QByteArray::fromStdString(reply.text),
-        QStdMapString2QMapEnumFieldName(reply.header)};
-    const auto prefix = resp.data.trimmed().left(512).toLower();
-    if (prefix.isEmpty() || prefix.contains("<!doctype html") || prefix.contains("<html") ||
-        NetworkRequestHelper::GetHeader(resp.header, "Content-Type").startsWith("text/html", Qt::CaseInsensitive))
-      return subscriptionError(QObject::tr("Сервер вернул веб-страницу или пустой ответ. Проверьте, что вы скопировали прямую ссылку на подписку.") + permissionHint);
+    auto header=[&](const QString &name){
+      for(const auto &[key,val]:reply.header)
+        if(QString::fromStdString(key).compare(name,Qt::CaseInsensitive)==0)
+          return QString::fromUtf8(val.data(),qMin<qsizetype>(val.size(),2048));
+      return QString{};
+    };
+    if(body.isEmpty())body=QByteArray::fromStdString(reply.text);
+    const auto prefix = body.trimmed().left(512).toLower();
+    if (prefix.isEmpty() || prefix.startsWith("<") || prefix.contains("<!doctype html") || prefix.contains("<html") ||
+        header("Content-Type").startsWith("text/html", Qt::CaseInsensitive))
+      return subscriptionError(QObject::tr("Вместо серверов получена страница входа, веб-страница или пустой ответ. Скопируйте прямую ссылку на подписку.") + permissionHint);
 
-    content = resp.data;
-    sub_user_info =
-        NetworkRequestHelper::GetHeader(resp.header, "Subscription-UserInfo");
+    content = QString::fromUtf8(body);
+    sub_user_info = header("Subscription-Userinfo");
+    bool validLimit=false;
+    const auto limit=header("X-Device-Limit").toInt(&validLimit);
+    if(validLimit && limit>0)sub_user_info+=";device-limit="+QString::number(limit);
 
-    if (group != nullptr) {
+    {
       if (_auto_name){
-        auto profileTitleRaw = NetworkRequestHelper::GetHeader(resp.header, "Profile-Title");
+        auto profileTitleRaw = header("Profile-Title");
         if (!profileTitleRaw.isEmpty()) {
           QString profileTitle = profileTitleRaw.trimmed();
           int counter = 0;
@@ -2242,7 +2398,7 @@ void GroupUpdater::Update(
               profileTitle = QString::fromUtf8(decoded).trimmed();
             }
           }
-          pendingTitle = profileTitle;
+          pendingTitle = profileTitle.contains("://") || profileTitle.contains('<') ? endpoint.host() : profileTitle.simplified().left(96);
         } else {
           pendingTitle = QUrl(originalUrl).host();
         }
@@ -2275,11 +2431,7 @@ void GroupUpdater::Update(
   };
 
   if (group != nullptr) {
-    if (!sub_clear){
-      if (group->profiles.count() > 1000){
-        sub_clear = true;
-      }
-    }
+    // Retain profile IDs for large subscriptions as well.
     //
     if (!sub_clear) {
       for (auto id : group->profiles){
@@ -2308,9 +2460,29 @@ void GroupUpdater::Update(
   auto small_count = count < 150;
   MW_show_log(">>>>>>>> " + QObject::tr("Processing subscription data..."));
   rawUpdater->update(content);
+  removeExactDuplicates(*rawUpdater);
+  if(rawUpdater->proxies.size()>MaxRecords)return subscriptionError(QObject::tr("Слишком много серверов. Прежняя группа сохранена."));
   if (asURL && rawUpdater->proxies.isEmpty() && !rawUpdater->ignore_map.values().contains(true))
     return subscriptionError(QObject::tr("В подписке не распознано ни одного сервера. Прежний список сохранён.") + permissionHint);
+  // A pasted subscription becomes persistent only after a successful parse.
+  if(asURL && _auto_name && _sub_gid<0){
+    for(const auto &[id,existing]:Configs::profileManager->groups){
+      if(existing && existing->is_subscription && canonicalLink(existing->getExtra()->url)==originalUrl)
+        return subscriptionError(QObject::tr("Эта подписка уже добавлена. Обновите группу."));
+    }
+    group=Configs::ProfileManager::NewGroup();
+    group->name=pendingTitle.isEmpty()?QUrl(originalUrl).host():pendingTitle;
+    group->is_subscription=true;
+    if(!Configs::profileManager->AddGroup(group))
+      return subscriptionError(QObject::tr("Не удалось создать группу."));
+    _sub_gid=rawUpdater->gid_add_to=group->id;
+    auto extra=group->getExtraUnlocked();
+    extra->url=originalUrl;
+    if(no_hwid){extra->enable_custom_headers=true;extra->enable_hwid=false;}
+  }
   if (group != nullptr) {
+    if(Configs::profileManager->GetGroup(_sub_gid)!=group || group->archive)
+      return subscriptionError(QObject::tr("Группа изменилась во время загрузки."));
     if (!pendingTitle.isEmpty()) group->name=pendingTitle;
     if (sub_clear) {
       // A full replacement assigns new IDs even to unchanged servers.
@@ -2320,8 +2492,8 @@ void GroupUpdater::Update(
         auto p=Configs::profileManager->GetProfile(id);
         if(p&&!incoming.contains(Configs::ProfileFilterKey(p,false)))recordMissing(p);
       }
-      Configs::profileManager->BatchDeleteProfiles(group->profiles, -999);
-      group->profiles.clear();
+      // Keep old rows until their replacements have been written.
+      ProfilesToDrop=group->profiles;
     }
     group->Save();
     auto extra = group->getExtraUnlocked();
@@ -2330,8 +2502,9 @@ void GroupUpdater::Update(
   }
   // Already on the subscription worker: finish writing beans before reporting
   // completion, so an immediate refresh can match the newly assigned IDs.
-  Configs::profileManager->AddProfileBatch(rawUpdater->proxies,
-                                           rawUpdater->gid_add_to,group!=nullptr);
+  if(!Configs::profileManager->AddProfileBatch(rawUpdater->proxies,
+                                           rawUpdater->gid_add_to,group!=nullptr))
+    return subscriptionError(QObject::tr("Группа недоступна. Обновление не применено."));
   rawUpdater->FinalizeChains();
 
   if (count > 0){

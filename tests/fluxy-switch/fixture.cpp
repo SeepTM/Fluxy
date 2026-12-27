@@ -6,10 +6,16 @@
 #include <nekobox/configs/sub/SubscriptionPolicy.hpp>
 #include <nekobox/ui/setting/ProfileSwitch.hpp>
 #include <QTemporaryDir>
+#include <nekobox/ui/PasteSubscription.hpp>
+#include <nekobox/configs/proxy/V2RayStreamSettings.hpp>
+#include <nekobox/ui/StudioDesign.hpp>
+#include "ui_mainwindow.h"
+#include <QSemaphore>
 namespace Subscription {
 extern QMap<QString,QString> captured;
 extern QByteArray fixture;
 extern int fixtureStatus;
+extern QStringList redirects,requests;
 }
 #define CHECK(x) do { if(!(x)) std::_Exit(__LINE__); } while(false)
 
@@ -27,6 +33,44 @@ int main(int argc,char **argv){
     MW_dialog_message=[](const QString&,const QString&){};
     loadTranslate("en_US");
 
+    const QString source="https://feed.invalid/list?a=1&b=2";
+    CHECK(parsePaste("Подключить: "+source+"\n").text==source);
+    CHECK(parsePaste("happ://add/"+source).text==source);
+    CHECK(parsePaste("Бот https://t.me/example_bot Подписка "+source).text==source);
+    CHECK(!parsePaste("https://t.me/example_bot").error.isEmpty());
+    CHECK(!parsePaste("tg://resolve?domain=example_bot").error.isEmpty());
+    CHECK(parsePaste("sing-box://import-remote-profile?url=https%3A%2F%2Ffeed.invalid%2Flist%3Fa%3D1%26b%3D2").text==source);
+    CHECK(safeRedirect(QUrl(source),"/next")=="https://feed.invalid/next");
+    CHECK(safeRedirect(QUrl(source),"https://feed.invalid:8443/path").isEmpty());
+    CHECK(safeRedirect(QUrl(source),"http://feed.invalid/path").isEmpty());
+    CHECK(parsePaste("v2raytun://import/https%3A%2F%2Ffeed.invalid%2Flist%3Fa%3D1%26b%3D2").text==source);
+    CHECK(parsePaste("clash://install-config?url=https%3A%2F%2Ffeed.invalid%2Flist%3Fa%3D1%26b%3D2&name=A").text==source);
+    CHECK(!parsePaste("happ://crypt5/synthetic").error.isEmpty());
+    CHECK(!parsePaste(source+" https://other.invalid/sub").error.isEmpty());
+    CHECK(!parsePaste("http://feed.invalid").error.isEmpty());
+    CHECK(!parsePaste("https://user@feed.invalid/list").error.isEmpty());
+    CHECK(parsePaste("Мой сервер: socks://127.0.0.1:10101#Test").text=="socks://127.0.0.1:10101#Test");
+    const QDir qa(QCoreApplication::applicationDirPath());
+    if(QFile::exists(qa.filePath("Studio.qss"))){
+        QFile css(qa.filePath("Studio.qss"));CHECK(css.open(QIODevice::ReadOnly));
+        app.setStyle("Fusion");app.setPalette(StudioDesign::palette());app.setFont(QFont("Segoe UI",10));
+        app.setStyleSheet(QString::fromUtf8(css.readAll()));
+        QMainWindow win;win.setAttribute(Qt::WA_DontShowOnScreen);
+        Ui::MainWindow ui;ui.setupUi(&win);CHECK(StudioDesign::applyMainWindow(&win));
+        win.show();StudioDesign::navigate(&win,"servers");
+        win.findChild<QPushButton*>("fluxChanges")->show();
+        for(int width:{680,1070}){
+            win.resize(width,width==680?500:610);app.processEvents();
+            CHECK(win.grab().save(qa.filePath(QString("servers%1.png").arg(width))));
+        }
+        Fluxy::PasteSubscription dialog(&win);dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        dialog.show();app.processEvents();CHECK(dialog.grab().save(qa.filePath("paste.png")));
+        auto *entry=dialog.findChild<QPlainTextEdit*>("fluxPasteText");CHECK(entry && entry->toPlainText().isEmpty());
+        entry->setPlainText("Ссылка на подписку: "+source);
+        dialog.findChild<QPushButton*>("fluxPasteConfirm")->click();
+        CHECK(dialog.result()==QDialog::Accepted && dialog.input.text==source);
+        app.setStyleSheet("");
+    }
     using S=Fluxy::ProfileSwitch;
     S s;
     CHECK(s.begin(1,1)==S::None && s.begin(1,2)==S::Pause);
@@ -47,6 +91,21 @@ int main(int argc,char **argv){
     };
     const QByteArray multi=R"({"outbounds":[{"protocol":"vless","tag":"edge","settings":{"vnext":[{},{"address":"a.invalid","port":443,"users":[{},{"id":"10000000-0000-4000-8000-000000000001"},{"id":"10000000-0000-4000-8000-000000000002"}]},{"address":"b.invalid","port":443,"users":[{"id":"10000000-0000-4000-8000-000000000003"}]}]}}]})";
     CHECK(count(multi)==3);
+    auto wrapped=QByteArray("socks://127.0.0.1:10101#Test").toBase64(QByteArray::Base64UrlEncoding|QByteArray::OmitTrailingEquals);
+    wrapped.insert(9,"\r\n");
+    CHECK(count(wrapped)==1);
+    CHECK(count("proxies:\n  - {name: Example, type: socks5, server: a.invalid, port: 1080}")==1);
+    CHECK(count("proxies: &a [*a]")==0);
+    CHECK(count("happ://crypt5/invalid")==0);
+    CHECK(count(R"([{"type":"socks","server":"a.invalid","server_port":80}])")==1);
+    RawUpdater transport;
+    transport.update(R"({"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"edge.invalid","port":443,"users":[{"id":"10000000-0000-4000-8000-000000000001"}]}]},"streamSettings":{"network":"ws","security":"reality","realitySettings":{"serverName":"example.invalid","publicKey":"test-key","shortId":"01","fingerprint":"chrome"},"wsSettings":{"headers":{"Host":"host.invalid","X-Example":"example"},"path":"/ws"}}}]})");
+    CHECK(transport.proxies.size()==1);
+    auto bean=transport.proxies.front()->bean();
+    auto stream=Configs::GetStreamSettingsConst(bean.get());
+    CHECK(stream && stream->sni=="example.invalid" && stream->reality_pbk=="test-key" && stream->reality_sid=="01");
+    CHECK(stream->headers.contains("X-Example"));
+    CHECK(stream->path=="/ws" && stream->host=="host.invalid" && stream->utlsFingerprint=="chrome");
     CHECK(count(R"({"outbounds":[{"protocol":"socks","settings":{"servers":[{"address":"a.invalid","port":1080,"users":[{},{"user":"a","pass":"1"},{"user":"b","pass":"2"}]},{"address":"b.invalid","port":1081}]}}]})")==3);
     CHECK(count(R"({"outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"a.invalid","port":443,"password":"test"},{"address":"b.invalid","port":443,"password":"test"}]}}]})")==2);
     CHECK(count(R"({"type":"tor","tag":"tor"})")==1);
@@ -98,5 +157,45 @@ int main(int argc,char **argv){
     CHECK(applied && captured["x-hwid"]==id && group->profiles.size()==3);
     update();
     CHECK(applied && group->profiles.size()==3);
+    CHECK(usageText(group->getExtra()->info).contains("Лимит устройств  3"));
+    CHECK(usageText(group->getExtra()->info).contains("Осталось"));
+    auto paste=[&](QString text){
+        auto input=parsePaste(text);CHECK(input.error.isEmpty());
+        QSemaphore done;
+        groupUpdater->ImportPaste(input.text,input.remote,[](auto){},[&]{done.release();});
+        CHECK(done.tryAcquire(1,10000));
+    };
+    const auto initial=profileManager->groups.size();
+    fixtureStatus=403;
+    paste(source);
+    CHECK(profileManager->groups.size()==initial);
+    fixtureStatus=200;fixture=multi;
+    paste("happ://add/"+source);
+    CHECK(profileManager->groups.size()==initial+1 && !captured.contains("x-hwid"));
+    const auto existing=profileManager->GetGroup(profileManager->groupsTabOrder.last());
+    const auto original=existing->profiles;
+    CHECK(original.size()==3);
+    paste(source+"#title");
+    CHECK(profileManager->groups.size()==initial+1 && existing->profiles==original && !captured.contains("x-hwid"));
+    requests.clear();redirects={"/next","/final"};
+    paste(source);
+    CHECK(requests.size()==3 && requests.last()=="https://feed.invalid/final" && existing->profiles==original);
+    requests.clear();redirects={"https://other.invalid/new"};
+    paste(source);
+    CHECK(requests.size()==1 && existing->profiles==original);
+    requests.clear();redirects={"/x","/y","/z","/four"};
+    paste(source);
+    CHECK(requests.size()==4 && existing->profiles==original);
+    requests.clear();redirects={"/next"};update();
+    CHECK(requests.size()==1 && !applied);
+    fixtureStatus=302;paste(source);
+    CHECK(existing->profiles==original);
+    fixtureStatus=200;fixture=QByteArray(MaxPayload+1,'x');paste(source);
+    CHECK(existing->profiles==original);
+    dataStore->current_group=existing->id;
+    paste("socks://127.0.0.1:20202#One");
+    paste("socks://127.0.0.1:20202#One");
+    CHECK(profileManager->groups.size()==initial+2);
+    CHECK(profileManager->GetGroup(profileManager->groupsTabOrder.last())->profiles.size()==1);
     std::_Exit(0);
 }

@@ -60,6 +60,9 @@ namespace Subscription {
     class GroupUpdater : public QObject {
         Q_OBJECT
     public:
+        void ImportPaste(const QString &text, bool remote,
+            const std::function<void(std::shared_ptr<Configs::Group>)> &after,
+            const std::function<void()> &finish);
         void AsyncUpdateGroup(
             std::shared_ptr<Configs::Group> group,
             const std::function<void(std::shared_ptr<Configs::Group>)> PreFinishJob,

@@ -35,6 +35,7 @@
 #ifdef Q_OS_WIN
 #include <nekobox/ui/setting/AppProxyPanel.h>
 #endif
+#include <nekobox/ui/PasteSubscription.hpp>
 #include <nekobox/ui/MainWindowState.hpp>
 #include <nekobox/ui/utils/MapListModel.hpp>
 #include <nekobox/ui/setting/shutdownoverlay.hpp>
@@ -731,7 +732,7 @@ MainWindow::MainWindow(QWidget *parent)
       QList<std::shared_ptr<Configs::ProxyEntity>> out;
       QList<std::shared_ptr<Configs::ProxyEntity>> out_del;
 
-      Configs::ProfileFilter::Uniq(out_all, out, true, false);
+      Configs::ProfileFilter::Uniq(out_all, out, false, false);
       Configs::ProfileFilter::OnlyInSrc_ByPointer(out_all, out, out_del);
       if (!out_del.empty()) {
         Configs::ProfileFilter::KeepReferencedHops(
@@ -1289,6 +1290,9 @@ MainWindow::MainWindow(QWidget *parent)
       if(failed && failed>=last)layout->addWidget(new QLabel("Ошибка обновления • "+stamp(failed)+"\nПрежний список сохранён."));
       layout->addWidget(new QLabel(last?"Последнее успешное обновление • "+stamp(last):QString("Успешных обновлений пока нет")));
       layout->addWidget(new QLabel(QString("Серверов в группе: %1").arg(g->profiles.size())));
+      const auto usage=Subscription::usageText(g->getExtra()->info);
+      auto *limits=new QLabel(usage.isEmpty()?tr("Срок и лимиты не указаны."):usage);
+      limits->setWordWrap(true);layout->addWidget(limits);
       if(last && summary["time"].toInteger()==last){
         int count=summary["missing"].toInt();
         layout->addWidget(new QLabel(QString("Больше нет в подписке: %1").arg(count)+(count>100?" (первые 100)":"")));
@@ -1301,23 +1305,18 @@ MainWindow::MainWindow(QWidget *parent)
     });
     auto *addLink = new QAction(tr("Добавить по ссылке…"), menu);
     menu->insertAction(menu->actions().value(0), addLink);
+    connect(findChild<QPushButton*>("fluxPasteLink"),&QPushButton::clicked,addLink,&QAction::trigger);
     connect(addLink, &QAction::triggered, this, [this] {
       CHECK_SETTINGS_ACCESS_W
-      const auto link = QInputDialog::getText(this, tr("Новая подписка"),
-          tr("Вставьте ссылку на подписку.\nНекоторые провайдеры запрашивают идентификатор установки Fluxy."),
-          QLineEdit::PasswordEchoOnEdit).trimmed();
-      if (link.isEmpty()) return;
-      const QUrl url(link, QUrl::StrictMode);
-      if (!url.isValid() || url.host().isEmpty() ||
-          (url.scheme() != "https" && url.scheme() != "http")) {
-        Fluxy::toast(this, tr("Ссылка должна начинаться с https:// или http:// и содержать адрес сервера."));
-        return;
-      }
-      Subscription::groupUpdater->AsyncUpdate(post_update_job, url.toString(QUrl::FullyEncoded),
-          [](bool *ok, bool *create, const QString &) {
-            *ok = *create = true;
-            return QString{};
-          });
+      extern bool mw_sub_updating;
+      if(mw_sub_updating){Fluxy::toast(this,tr("Уже идёт обновление подписок."));return;}
+      Fluxy::PasteSubscription dialog(this);
+      if(dialog.exec()!=QDialog::Accepted || mw_sub_updating)return;
+      mw_sub_updating=true;
+      Fluxy::toast(this,tr("Проверяю список серверов…"));
+      Subscription::groupUpdater->ImportPaste(dialog.input.text,dialog.input.remote,post_update_job,[]{
+          runOnUiThread([]{mw_sub_updating=false;});
+      });
     });
     auto *buzzId=menu->addAction(tr("ID установки для Buzz"));
     buzzId->setCheckable(true);
@@ -2610,6 +2609,15 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
       this->refresh_groups();
     }
   } else if (sender == "SubUpdater") {
+    if(info.startsWith("local-import:")){
+        refresh_groups();refresh_proxy_list();
+        const int id=info.section(':',1,1).toInt();
+        ui->tabWidget->setCurrentIndex(groupId2TabIndex(id));
+#ifdef Q_OS_WIN
+        Fluxy::toast(this,tr("Добавлено серверов: %1. Всего в группе: %2").arg(info.section(':',2,2),info.section(':',3,3)));
+#endif
+        return;
+    }
     if (info.startsWith("subscription-error:")) {
 #ifdef Q_OS_WIN
       Fluxy::toast(this, info.section(':', 1));
@@ -3502,6 +3510,12 @@ void setAppIcon(Icon::TrayIconStatus icon_status_new, QSystemTrayIcon *tray,
 void MainWindow::update_traffic_graph(int proxyDl, int proxyUp, int directDl,
                                       int directUp) {
   setProperty("fluxRx",proxyDl);setProperty("fluxTx",proxyUp);setProperty("fluxSampleTime",QDateTime::currentMSecsSinceEpoch());
+  {
+    const auto now=QDateTime::currentMSecsSinceEpoch();
+    const auto last=property("fluxGraphTime").toLongLong();
+    if(now>=last && now-last<3000)return;
+    setProperty("fluxGraphTime",now);
+  }
   if(!Configs::dataStore->disable_traffic_stats) StudioDesign::pushTrafficSample(this,proxyDl,proxyUp);
   if (speedChartWidget &&
       ui->stats_widget->currentWidget() == ui->graph_tab) {
@@ -3814,8 +3828,22 @@ void MainWindow::on_menu_add_from_input_triggered() {
 
 void MainWindow::on_menu_add_from_clipboard_triggered() {
   CHECK_SETTINGS_ACCESS_W
-  auto clipboard = QApplication::clipboard()->text();
-  this->add_from_deeplink(clipboard);
+  const auto clipboard=QApplication::clipboard()->text();
+  const auto parsed=Subscription::parsePaste(clipboard);
+  if(!parsed.error.isEmpty()){
+    if(clipboard.trimmed().startsWith("nekoray://") && !clipboard.contains("url=")){
+      add_from_deeplink(clipboard);
+      return;
+    }
+    Fluxy::toast(this,parsed.error);
+    return;
+  }
+  extern bool mw_sub_updating;
+  if(mw_sub_updating){Fluxy::toast(this,tr("Уже идёт обновление подписок."));return;}
+  mw_sub_updating=true;
+  Subscription::groupUpdater->ImportPaste(parsed.text,parsed.remote,post_update_job,[]{
+    runOnUiThread([]{mw_sub_updating=false;});
+  });
 }
 
 static QString decodeMaybeBase64Url(QString value) {

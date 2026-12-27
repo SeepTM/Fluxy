@@ -2,6 +2,7 @@
 
 
 
+#include <QRegularExpression>
 #include <nekobox/configs/proxy/V2RayStreamSettings.hpp>
 #include <nekobox/configs/proxy/includes.h>
 #include <nekobox/dataStore/ProxyEntity.hpp>
@@ -92,9 +93,29 @@ namespace Configs
         {
             finalize:
             stream->path = transport["path"].toString();
+            if(network=="ws"){
+                stream->ws_early_data_length=transport["max_early_data"].toInt();
+                stream->ws_early_data_name=transport["early_data_header_name"].toString();
+            }
             finalize2:
             auto &host = transport["host"];
             stream->host = host.isArray() ? host.toStringList().join(",") : host.toString();
+            if(!isYaml){
+                const auto fields=transport["headers"].toVariantMap();
+                QStringList pairs;
+                for(auto it=fields.cbegin();it!=fields.cend();++it){
+                    if(it.key().compare("Host",Qt::CaseInsensitive)==0)continue;
+                    const auto value=it.value().toString();
+                    if(value.isEmpty() || value.contains('"') || value.contains('\r') || value.contains('\n') ||
+                       it.key().contains(QRegularExpression("[^a-zA-Z0-9_-]")))return false;
+                    pairs<<it.key()+"=\""+value+"\"";
+                }
+                if(!pairs.isEmpty())stream->headers=pairs.join(' ');
+            }
+            if(stream->host.isEmpty()){
+                const auto &h=transport["headers"][{"Host","host"}];
+                stream->host=h.isArray()?h.toStringList().join(","):h.toString();
+            }
             return true;
         } else if (network == "http")
         {

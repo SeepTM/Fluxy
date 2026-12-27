@@ -172,6 +172,38 @@ void AppProxyPanel::diagnostics(bool runNow){
  QDialog d(window);d.setWindowTitle("Fluxy • Диагностика");d.resize(520,442);
  auto*v=new QVBoxLayout(&d);
  explain(v,"Проверка отправит DNS-запрос для github.com и запрос к настроенному тестовому адресу через текущий сервер. IP проверяется отдельно.");
+ connect(actionButton(v,"Перехват • задержки и потери"),&QPushButton::clicked,&d,[this,&d]{
+   QDialog perf(&d);perf.setWindowTitle("Fluxy • Перехват");perf.resize(466,370);
+   auto *box=new QVBoxLayout(&perf);
+   auto *summary=explain(box,"");
+   auto *chart=new QLabel;box->addWidget(chart);
+   explain(box,"Пики за последние 60 с. Мятный — обработка, синий — ожидание до обработки. Это локальные задержки. Потери очереди драйвера недоступны. Отбросы включают защитную блокировку.");
+   QTimer timer;QList<QPointF> samples;qint64 last=0;
+   auto refresh=[&]{
+     const auto msg=Fluxy::readJson(folder()+"/FluxyPerf.json");
+     auto stamp=msg["time"].toInteger();
+     if(!active() || token.isEmpty() || msg["token"].toString()!=token || GetTickCount64()-stamp>6500){
+       summary->setText("Нет свежих данных. Подключите приложения.");chart->clear();samples.clear();last=0;return;
+     }
+     if(stamp==last)return;
+     last=stamp;
+     samples.append({msg["work"].toDouble()/1000,msg["age"].toDouble()/1000});
+     if(samples.size()>30)samples.removeFirst();
+     double limit=1;
+     for(auto pt:samples)limit=qMax(limit,qMax(pt.x(),pt.y()));
+     summary->setText(QString("Обработка %1 мс   •   Ожидание %2 мс\nПакетов %3   •   Ошибок отправки %4   •   Отбросов %5")
+       .arg(samples.last().x(),0,'f',3).arg(samples.last().y(),0,'f',3)
+       .arg(msg["packets"].toInteger()).arg(msg["errors"].toInteger()).arg(msg["drops"].toInteger()));
+     QPixmap img(416,100);img.fill(QColor("#16212a"));QPainter paint(&img);
+     paint.setPen(Qt::white);paint.drawText(6,16,QString::number(limit,'f',2)+" мс");
+     int i=0;for(auto pt:samples){
+       int x=52+(i++)*12;paint.fillRect(x,96,4,-int(90*pt.x()/limit)-1,QColor("#65e5bd"));
+       paint.fillRect(x+5,96,4,-int(90*pt.y()/limit)-1,QColor("#73aaff"));
+     }
+     paint.end();chart->setPixmap(img);
+   };
+   connect(&timer,&QTimer::timeout,&perf,refresh);refresh();timer.start(1000);perf.exec();
+ });
  auto*run=actionButton(v,"Проверить подключение");
  auto*server=explain(v,"Сервер   —");auto*dns=explain(v,"DNS   —");auto*local=explain(v,"Локальный SOCKS5   —");
  auto*ip=actionButton(v,"Сравнить внешний IP…");auto*result=explain(v,"Адреса не сохраняются в отчёте.");

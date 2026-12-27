@@ -6,14 +6,22 @@ source=source.replace("namespace Subscription {", `namespace Subscription {
 QMap<QString,QString> captured;
 QByteArray fixture;
 int fixtureStatus=200;
-void capture(const QString&,bool,cpr::Session&,const QMap<QString,QString>& headers,const QByteArray & = {}){
-    captured=headers;
+QStringList redirects;
+QStringList requests;
+void capture(const QString &url,bool,cpr::Session&,const QMap<QString,QString>& headers,const QByteArray & = {}){
+    captured=headers;requests<<url;
 }
 cpr::Response offlineReply(){
     cpr::Response response;
     response.text=fixture.toStdString();
     response.status_code=fixtureStatus;
+    if(!redirects.isEmpty()){
+        response.status_code=302;
+        response.header["location"]=redirects.takeFirst().toStdString();
+    }
     response.header["Profile-Title"]="Replacement";
+    response.header["subscription-userinfo"]="upload=1024; download=2048; total=8192; expire=2000000000";
+    response.header["X-Device-Limit"]="3";
     return response;
 }`).replaceAll("Configs_network::BuildSession(","capture(").replace("session.Get()","offlineReply()");
 fs.writeFileSync(process.argv[2],source);

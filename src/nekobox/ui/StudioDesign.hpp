@@ -651,7 +651,8 @@ inline bool applyMainWindow(QMainWindow *window) {
     auto *filters=frame("studioServerFilters",workspace);
     auto *filterLayout=new QVBoxLayout(filters);filterLayout->setContentsMargins(0,0,0,0);filterLayout->setSpacing(9);
     auto *actions=new QHBoxLayout();actions->setSpacing(7);
-    auto *add=actionButton(filters,QStringLiteral("+ Добавить"),"menu_add_from_input");
+    auto *add=new QPushButton(QStringLiteral("Вставить ссылку"),filters);
+    add->setObjectName("fluxPasteLink");
     auto popup=[window,filters](const QString &text,std::initializer_list<const char*> names){
         auto *button=new QPushButton(text,filters);
         auto *menu=new QMenu(button);
@@ -659,7 +660,7 @@ inline bool applyMainWindow(QMainWindow *window) {
         button->setMenu(menu);return button;
     };
     actions->addWidget(add);
-    actions->addWidget(popup(QStringLiteral("Импорт"),{"menu_add_from_clipboard","actionAdd_profile_from_File","menu_scan_qr"}));
+    actions->addWidget(popup(QStringLiteral("Импорт"),{"menu_add_from_input","menu_add_from_clipboard","actionAdd_profile_from_File","menu_scan_qr"}));
     auto *subscriptions=popup(QStringLiteral("Подписки"),{"actionAdd_new_Group","menu_manage_groups"});
     subscriptions->menu()->setObjectName("studioSubscriptions");
     actions->addWidget(subscriptions);

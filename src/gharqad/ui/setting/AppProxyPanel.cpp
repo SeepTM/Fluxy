@@ -704,7 +704,9 @@ void AppProxyPanel::recordTest(int id,int latency){
 void AppProxyPanel::smartTick(){
     if(Configs::dataStore->prepare_exit)return;
     if(state==Active){
-        collect();
+        const int tick=property("statsTick").toInt()+1;
+        if(tick>=3)collect();
+        setProperty("statsTick",tick%3);
         if(++testTicks>=30){testTicks=0;
             auto backup=fluxPrefs().value("flux/backup",-1).toInt();
             if(backup>=0&&backup!=lastServer&&!manualStop&&!retries)window->fluxTest();
@@ -848,7 +850,7 @@ void AppProxyPanel::options(int tab){
     for(auto path:selection())if(QFileInfo(path).isFile())trigger->addItem(QFileInfo(path).fileName(),path);
     trigger->setCurrentIndex(qMax(0,trigger->findData(prefs.value("flux/trigger"))));
     auto *primary=choice(autoPage,"Использовать");primary->addItem("Выберите сервер",-1);
-    note(autoPage,"Резерв проверяется раз в минуту. При сбое — одна попытка. С отдельными серверами при потере ядра перехват сохраняется до ручного отключения. Ручная остановка отменяет автоматику до подключения или перезапуска.");
+    note(autoPage,"Проверка резерва раз в минуту. Ручная остановка отменяет восстановление.");
     auto *os=page("Windows");
     auto *shell=new QCheckBox("«Добавить в Fluxy» в меню EXE и ярлыков");shell->setChecked(shellEnabled());os->addRow(shell);
     auto *key=new QKeySequenceEdit(QKeySequence(prefs.value("flux/appsKey").toString()));key->setMaximumSequenceLength(1);key->setClearButtonEnabled(true);os->addRow("Прокси приложений",key);
@@ -925,4 +927,5 @@ void AppProxyPanel::options(int tab){
     d.exec();
 }
 
+#include <QPainter>
 #include "FluxExtras.inc"
