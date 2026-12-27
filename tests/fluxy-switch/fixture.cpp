@@ -11,6 +11,7 @@
 #include <nekobox/ui/StudioDesign.hpp>
 #include "ui_mainwindow.h"
 #include <QSemaphore>
+#include <nekobox/ui/AppTunRules.hpp>
 namespace Subscription {
 extern QMap<QString,QString> captured;
 extern QByteArray fixture;
@@ -22,6 +23,24 @@ extern QStringList redirects,requests;
 int main(int argc,char **argv){
     qInstallMessageHandler([](QtMsgType,const QMessageLogContext&,const QString&){});
     QApplication app(argc,argv);
+    {
+        QJsonObject selected{{"action","route"},{"process_path_regex",QJsonArray{"selected"}},{"outbound","app-specific"}};
+        QJsonObject reject{{"action","reject"},{"domain_suffix","invalid"}};
+        QJsonObject general{{"action","route"},{"outbound","proxy"},{"network","udp"}};
+        QJsonArray routes{selected};
+        FluxRoutes::appendAppTunRule(routes,reject);
+        FluxRoutes::appendAppTunRule(routes,general);
+        CHECK(routes.size()==4 && routes[0]==selected && routes[1]==reject && routes[3]==general);
+        const auto scoped=routes[2].toObject();
+        CHECK(scoped["outbound"]=="direct" && scoped["mode"]=="and");
+        auto conditions=scoped["rules"].toArray();
+        CHECK(conditions[0].toObject()["inbound"].toArray().contains("tun-in"));
+        CHECK(conditions[0].toObject().contains("process_path_regex") && conditions[1].toObject()["network"]=="udp");
+        FluxRoutes::appendAppTunRule(routes,selected);
+        general["inbound"]=QJsonArray{"mixed-in"};
+        FluxRoutes::appendAppTunRule(routes,general);
+        CHECK(routes.size()==6 && routes[4]==selected && routes[5]==general);
+    }
     QTemporaryDir tmp;
     CHECK(tmp.isValid() && QDir::setCurrent(tmp.path()));
     CHECK(QFileInfo(QCoreApplication::applicationFilePath()).fileName()=="LocalProbe.exe");

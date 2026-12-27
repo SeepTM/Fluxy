@@ -3,7 +3,7 @@
 <p align="center"><strong>Прокси для отдельных приложений Windows</strong></p>
 
 <p align="center">
-  <a href="https://github.com/SeepTM/Fluxy/releases/download/v5.11.28.15/Fluxy-5.11.28.15-Windows-x64.zip"><img alt="Скачать для Windows x64" src="https://img.shields.io/badge/Скачать-Windows_x64-65e5bd?style=for-the-badge&labelColor=20272d"></a>
+  <a href="https://github.com/SeepTM/Fluxy/releases/download/v5.11.28.18/Fluxy-5.11.28.18-Windows-x64.zip"><img alt="Скачать для Windows x64" src="https://img.shields.io/badge/Скачать-Windows_x64-65e5bd?style=for-the-badge&labelColor=20272d"></a>
 </p>
 <p align="center">
   <a href="#start">Первый запуск</a> · <a href="#subscriptions">Подписки</a> · <a href="#update">Обновление</a> · <a href="https://github.com/SeepTM/Fluxy/releases">Все версии</a>
@@ -16,12 +16,12 @@ Fluxy позволяет подключить браузер и мессендж
 <a id="start"></a>
 ## Первый запуск
 
-Вам понадобится свой сервер или ссылка на подписку. Для режима «Приложения» отключите TUN, системный прокси и System DNS.
+Вам понадобится свой сервер или ссылка на подписку. Перед включением режима «Приложения» отключите общий TUN, системный прокси и System DNS.
 
-1. [Скачайте архив для Windows x64](https://github.com/SeepTM/Fluxy/releases/download/v5.11.28.15/Fluxy-5.11.28.15-Windows-x64.zip), распакуйте его целиком и откройте `Fluxy.exe`.
+1. [Скачайте архив для Windows x64](https://github.com/SeepTM/Fluxy/releases/download/v5.11.28.18/Fluxy-5.11.28.18-Windows-x64.zip), распакуйте его целиком и откройте `Fluxy.exe`.
 2. В разделе **Серверы** добавьте профиль или [подписку](#subscriptions) и выберите сервер.
 3. Откройте **Приложения → + Процесс** и выберите запущенную программу. Можно также перетащить в окно файл `.exe` или ярлык.
-4. Нажмите **Подключить**. Windows запросит права администратора для запуска драйвера WinDivert.
+4. Нажмите **Подключить**. По умолчанию используется App-Only TUN. Для него запустите Fluxy от имени администратора. В настройках можно выбрать WinDivert. Смена режима вступит в силу при следующем подключении.
 
 Если программа уже подключилась к сети, перезапустите её, чтобы новые соединения прошли через прокси.
 

@@ -27,6 +27,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -440,7 +442,7 @@ DWORD tcpOwner(const Tuple &t) {
                ip6(x.ucLocalAddr)==t.local && ip6(x.ucRemoteAddr)==t.remote)match(x.dwOwningPid);
         }
     }
-    return pid==0xffffffff?0:pid;
+    return pid;
 }
 // An exact and a wildcard bind can both send from this endpoint.
 DWORD udpOwner(const Tuple &t,std::vector<DWORD> *shared=nullptr) {
@@ -550,10 +552,12 @@ Socket makeUdpListener(const Ip &local,uint16_t &port) {
     return s;
 }
 
+#include "OwnerLookup.inc"
+
 struct Divert {
     HMODULE module=nullptr;
     decltype(&WinDivertOpen) open=nullptr;
-    decltype(&WinDivertRecv) recv=nullptr;
+    decltype(&WinDivertRecvEx) recvEx=nullptr;
     decltype(&WinDivertSend) send=nullptr;
     decltype(&WinDivertShutdown) shutdown=nullptr;
     decltype(&WinDivertClose) close=nullptr;
@@ -566,7 +570,7 @@ struct Divert {
         if(!module)return false;
 #define LOAD_FIELD(field, symbol) field=reinterpret_cast<decltype(field)>(GetProcAddress(module,#symbol)); if(!field)return false
         LOAD_FIELD(open,WinDivertOpen);
-        LOAD_FIELD(recv,WinDivertRecv);
+        LOAD_FIELD(recvEx,WinDivertRecvEx);
         LOAD_FIELD(send,WinDivertSend);
         LOAD_FIELD(shutdown,WinDivertShutdown);
         LOAD_FIELD(close,WinDivertClose);
@@ -655,8 +659,13 @@ class Engine {
         auto us=[&](auto &value){return double(value.exchange(0))*1000000.0/hz.QuadPart;};
         writeJson(dir+"/FluxyPerf.json",{{"token",token},{"time",qint64(GetTickCount64())},
             {"packets",qint64(packets.load())},{"errors",qint64(sendErrors.load())},
-            {"drops",qint64(dropped.load())},{"age",us(agePeak)},{"work",us(workPeak)}});
+            {"queued",qint64(deferred.load())},{"udp",qint64(udpRecovered.load())},{"tcp",qint64(tcpRecovered.load())},
+            {"expired",qint64(expired.load())},{"conflict",qint64(ambiguous.load())},{"unknown",qint64(unverified.load())},
+            {"full",qint64(overflow.load())},{"cancel",qint64(cancelled.load())},{"listener",qint64(listenerDrops.load())},
+            {"policy",qint64(policyDrops.load())},{"drops",qint64(dropped.load())},{"age",us(agePeak)},{"work",us(workPeak)}});
     }
+    std::atomic<quint64> generation{0},deferred{0},udpRecovered{0},tcpRecovered{0},
+        expired{0},ambiguous{0},unverified{0},overflow{0},cancelled{0},listenerDrops{0},policyDrops{0};
     std::thread network;
     std::mutex mapMutex,relayMutex;
     std::unordered_map<Tuple,std::shared_ptr<Flow>,TupleHash> flows;
@@ -697,6 +706,7 @@ class Engine {
     }
     void stop(){
         if(stopping.exchange(true))return;
+        ++generation;
         // Stop accepting new connections, but keep reflecting already mapped
         // packets while all relays finish. Never emit synthetic peer ports onto
         // the physical network during orderly shutdown.
@@ -762,6 +772,11 @@ class Engine {
         }}
         for(auto &thread:retired)thread.join();
     }
+    bool sameProcess(DWORD pid){
+        if(pid<=4)return pid!=0;
+        const auto birth=selection.birth(pid);
+        return birth && verifiedAt>0 && birth<=quint64(verifiedAt);
+    }
     std::shared_ptr<Flow> findOrCreate(const Tuple &t,bool syn,uint32_t seq,bool &drop){
         {
             std::lock_guard lk(mapMutex);
@@ -776,10 +791,12 @@ class Engine {
         }
         if(!syn || stopping || isNonGlobalRoute(t.local)||isNonGlobalRoute(t.remote))return {};
         DWORD pid=tcpOwner(t);
+        if(pid==0xffffffff || (expected && pid!=expected)){drop=conflict=true;return {};}
         bool known=true;
         uint16_t port=0;const auto program=selection.selectedPath(pid,port,&known);
+        if(expected&&!sameProcess(pid)){drop=conflict=true;return {};}
         // An unresolved SYN can be retransmitted. Never persist an uncertain direct route.
-        if(!pid||!known){drop=true;return {};}
+        if(!pid||!known){unreadable=pid;drop=unknown=true;return {};}
         if(program.isEmpty())return {};
         std::lock_guard lk(mapMutex);
         if(guarded || stopping || flows.size()>=MaxFlows){drop=true;return {};}
@@ -862,7 +879,6 @@ class Engine {
             }
         }
     }
-    Clock::time_point retryOwnerAfter{};
     std::shared_ptr<UdpFlow> findOrCreateUdp(const Tuple &t,bool &drop){
         std::shared_ptr<UdpFlow> existing;
         {
@@ -879,28 +895,21 @@ class Engine {
         // original datagram. This avoids misrouting a newly bound local port.
         std::vector<DWORD> shared;
         DWORD pid=udpOwner(t,&shared);
-        if(!pid){
-            // Short-lived binds can be missing from the first snapshot. One
-            // fresh read only, no waiting, no reuse of an old port decision.
-            auto now=Clock::now();
-            if(now>=retryOwnerAfter){
-                retryOwnerAfter=now+1ms;
-                shared.clear();
-                pid=udpOwner(t,&shared);
-            }
-        }
-        if(!pid||pid==0xffffffff){drop=true;return {};}
+        if(pid==0xffffffff || (expected && (pid!=expected || !shared.empty() ||
+           (existing && existing->pid!=expected)))){drop=conflict=true;return {};}
+        if(!pid){drop=unknown=true;return {};}
         bool known=true;
         uint16_t port=0;const auto program=selection.selectedPath(pid,port,&known);
+        if(expected&&!sameProcess(pid)){drop=conflict=true;return {};}
         bool selected=!program.isEmpty();
-        if(!known){drop=true;return {};}
+        if(!known){unreadable=pid;drop=unknown=true;return {};}
         if(!shared.empty()){
             // A packet has no PID. Only unanimous, verified direct decisions
             // are safe to merge. Never guess a proxy association or its owner.
-            if(selected || (existing&&!existing->done)){drop=true;return {};}
+            if(selected || (existing&&!existing->done)){drop=conflict=true;return {};}
             for(DWORD candidate:shared){
                 if(!selection.selectedPath(candidate,port,&known).isEmpty()||!known){
-                    drop=true;return {};
+                    drop=conflict=true;return {};
                 }
             }
             return {};
@@ -998,6 +1007,7 @@ class Engine {
             std::lock_guard lk(mapMutex);
             auto m=udpReverse.find(t);
             if(m!=udpReverse.end()){
+                if(expected){drop=conflict=true;return false;}
                 const auto &f=m->second;
                 udp->SrcPort=htons(f->tuple.remotePort);
                 udp->DstPort=htons(f->tuple.localPort);
@@ -1032,18 +1042,28 @@ class Engine {
         PWINDIVERT_TCPHDR tcp=nullptr;
         PWINDIVERT_UDPHDR udp=nullptr;
         if(!api.parse(packet,n,&ip,&ip6h,nullptr,nullptr,nullptr,&tcp,&udp,nullptr,nullptr,nullptr,nullptr) ||
-           (!tcp && !udp) || (!ip && !ip6h))return false;
+           (!tcp && !udp) || (!ip && !ip6h)){if(expected)drop=conflict=true;return false;}
         Tuple t;
         if(ip){t.local=ip4(&ip->SrcAddr);t.remote=ip4(&ip->DstAddr);}
         else {t.local=ip6(ip6h->SrcAddr);t.remote=ip6(ip6h->DstAddr);}
         t.localPort=ntohs(tcp?tcp->SrcPort:udp->SrcPort);
         t.remotePort=ntohs(tcp?tcp->DstPort:udp->DstPort);
+        key={t,udp!=nullptr};
+        if(tcp)sequence=tcp->SeqNum;
+        if(!expected&&!pending.empty()&&pending.count(key)){
+            if(tcp&&(!tcp->Syn||tcp->Ack)){
+                if(tcp->Rst)discard(pending.find(key),cancelled);
+                drop=true;return false;
+            }
+            follow=drop=true;return false;
+        }
         if(udp){
             if(!reflectUdp(udp,t,drop))return false;
         }else{
         const uint16_t listenPort=t.local.v6?v6.port:v4.port;
-        if(!listenPort)return false;
+        if(!listenPort){if(expected)drop=conflict=true;return false;}
         if(t.localPort==listenPort){
+            if(expected){drop=conflict=true;return false;}
             std::lock_guard lk(mapMutex);
             auto m=translated.find(t.remotePort);
             if(m==translated.end())return false;
@@ -1066,40 +1086,7 @@ class Engine {
         api.checksums(packet,n,&addr,0);
         return true;
     }
-    void packetLoop(){
-        std::vector<unsigned char> packet(0xffff+128);
-        while(true){
-            UINT n=0;WINDIVERT_ADDRESS addr{};
-            if(!api.recv(handle,packet.data(),static_cast<UINT>(packet.size()),&n,&addr)){
-                if(!stopping){error=GetLastError();broken=true;}
-                return;
-            }
-            LARGE_INTEGER begin{};QueryPerformanceCounter(&begin);
-            if(addr.Timestamp>0 && addr.Timestamp<=begin.QuadPart)peak(agePeak,begin.QuadPart-addr.Timestamp);
-            packets.fetch_add(1,std::memory_order_relaxed);
-            bool drop=false;
-            try{if(addr.Outbound)reflect(packet.data(),n,addr,drop);else drop=dropExternal(packet.data(),n);}
-            catch(...){
-                // Unexpected internal exceptions are surfaced; avoid continuing in
-                // uncertain packet state and release the filter on worker shutdown.
-                error=ERROR_INTERNAL_ERROR;broken=true;return;
-            }
-            const bool failed=!drop && !api.send(handle,packet.data(),n,nullptr,&addr);
-            const DWORD e=failed?GetLastError():0;
-            LARGE_INTEGER end{};QueryPerformanceCounter(&end);
-            peak(workPeak,end.QuadPart-begin.QuadPart);
-            if(drop)dropped.fetch_add(1,std::memory_order_relaxed);
-            if(failed){
-                sendErrors.fetch_add(1,std::memory_order_relaxed);
-                // Transient route removal can cause individual injection failures.
-                // Keep processing subsequent packets; no retry with altered direction.
-                if(stopping)continue;
-                if(e==ERROR_INVALID_HANDLE || e==ERROR_OPERATION_ABORTED){
-                    error=e;broken=true;return;
-                }
-            }
-        }
-    }
+#include "OwnerDispatch.inc"
 };
 struct SocksHealth {
     int misses=0;
@@ -1253,7 +1240,7 @@ int nativeAppProxyWorkerMain(int argc,char **argv){
                     SocksHealth health;
                     const bool strict=!engine.selection.plan.ports.isEmpty();
                     auto hold=[&]{
-                        engine.guarded=true;status.write("guarded","Fluxy: соединения приложений приостановлены.");
+                        engine.guarded=true;++engine.generation;status.write("guarded","Fluxy: соединения приложений приостановлены.");
                     };
                     SwitchGate gate;
                     auto readyPort=[&](uint16_t port){
@@ -1271,6 +1258,7 @@ int nativeAppProxyWorkerMain(int argc,char **argv){
                             for(auto port:engine.selection.plan.ports)if(!readyPort(port))return false;
                             return !status.stopRequested();
                         },[&](const QString &phase,const QString &nonce){
+                            ++engine.generation;
                             if(phase=="active"){health.misses=0;nextProbe=Clock::now()+2s;}
                             return status.write(phase,nonce);
                         });

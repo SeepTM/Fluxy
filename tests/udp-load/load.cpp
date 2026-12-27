@@ -236,7 +236,11 @@ int main(int argc,char **argv){
         tcpRemote=27017;drop=false;
         check(!tcp.findOrCreate(next,true,103,drop)&&drop);
         tcpRemote=27015;
+#ifdef FLUX_DEFERRED
+        bad=4;check(!lookup(selected)&&drop&&selected.unknown);
+#else
         selected.retryOwnerAfter={};bad=4;check(lookup(selected)==flow&&!drop);
+#endif
         flow->cancel=true;check(!lookup(selected)&&drop);flow->cancel=false;
         Engine stale;
         stale.udpFlows.emplace(t,flow);flow->done=true;

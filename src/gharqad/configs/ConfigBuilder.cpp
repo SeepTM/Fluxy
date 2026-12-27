@@ -2,6 +2,7 @@
 
 #include <nekobox/dataStore/RouteEntity.h>
 #include <nekobox/ui/FluxRoutes.hpp>
+#include <nekobox/ui/AppTunRules.hpp>
 #include <nekobox/dataStore/Utils.hpp>
 
 #include <nekobox/api/RPC.h>
@@ -2061,18 +2062,7 @@ skip_multiple_jobs:
     auto tunInbound = BuildTunInbound(directIPSets, directIPCIDRs);
 #ifdef Q_OS_WIN
     if (appTun) {
-      tunInbound["auto_route"] = true;
-      tunInbound["strict_route"] = false;
-      tunInbound["stack"] = QStringLiteral("system");
-      tunInbound["mtu"] = 1280;
-      tunInbound["endpoint_independent_nat"] = true;
-      tunInbound["udp_timeout"] = QStringLiteral("5m");
-      auto exclude = tunInbound["route_exclude_address"].toArray();
-      const QStringList lanCidrs = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4"};
-      for (const auto &cidr : lanCidrs) {
-        if (!exclude.contains(cidr)) exclude.append(cidr);
-      }
-      tunInbound["route_exclude_address"] = exclude;
+      FluxRoutes::tuneAppInbound(tunInbound);
     }
 #endif
     status->inbounds += tunInbound;
@@ -2140,6 +2130,7 @@ skip_multiple_jobs:
   QJsonArray hijackGeoAssets;
 
   // manage routing section
+  QJsonArray appPathRules;
   auto routeObj = QJsonObject();
   if (dataStore->spmode_vpn || blockAll || appTun) {
     routeObj["auto_detect_interface"] = true;
@@ -2154,13 +2145,15 @@ skip_multiple_jobs:
       auto resolveRule = std::make_shared<RouteRule>();
       resolveRule->action = "resolve";
       resolveRule->strategy = dataStore->routing->domain_strategy;
-      resolveRule->inbound = {"mixed-in", "tun-in"};
+      resolveRule->inbound = {"mixed-in"};
+      if(!appTun)resolveRule->inbound.push_back("tun-in");
       routeChain->Rules.prepend(resolveRule);
     }
     if (dataStore->routing->sniffing_mode != SniffingMode::DISABLE) {
       auto sniffRule = std::make_shared<RouteRule>();
       sniffRule->action = "sniff";
-      sniffRule->inbound = {"mixed-in", "tun-in"};
+      sniffRule->inbound = {"mixed-in"};
+      if(!appTun)sniffRule->inbound.push_back("tun-in");
       routeChain->Rules.prepend(sniffRule);
     }
     auto neededOutbounds = routeChain->get_used_outbounds();
@@ -2218,16 +2211,7 @@ skip_multiple_jobs:
     auto routeRules = status->xrayRuntime.transportRules;
 #ifdef Q_OS_WIN
     if (appTun) {
-      routeRules.prepend(QJsonObject{
-          {"inbound", QJsonArray{"tun-in"}},
-          {"process_name", QJsonArray{"winws.exe", "winws2.exe", "goodbyedpi.exe"}},
-          {"action", "route"},
-          {"outbound", "direct"},
-      });
-      routeRules.prepend(QJsonObject{{"inbound", QJsonArray{"tun-in"}}, {"port", 53}, {"action", "hijack-dns"}});
-      routeRules.prepend(QJsonObject{{"inbound", QJsonArray{"tun-in"}}, {"protocol", "dns"}, {"action", "hijack-dns"}});
-      routeRules.prepend(QJsonObject{{"inbound", QJsonArray{"tun-in"}}, {"action", "sniff"}});
-      QMap<QString, QJsonArray> byOutbound;
+      QList<FluxRoutes::AppDestination> targets;
       for (auto it = appPlan.ids.cbegin(); it != appPlan.ids.cend(); ++it) {
         const int id = it.value();
         QString tag = (id >= 0 && id != status->ent->id) ? outboundMap[id] : QStringLiteral("proxy");
@@ -2236,16 +2220,10 @@ skip_multiple_jobs:
           return;
         }
         const QFileInfo fi(it.key());
-        byOutbound[tag].append(FluxRoutes::pathRegex(it.key(), fi.isDir()));
+        targets.append({it.key(),tag,fi.isDir()});
       }
-      for (auto it = byOutbound.cbegin(); it != byOutbound.cend(); ++it) {
-        routeRules += QJsonObject{
-            {"inbound", QJsonArray{"tun-in"}},
-            {"process_path_regex", it.value()},
-            {"action", "route"},
-            {"outbound", it.key()},
-        };
-      }
+      appPathRules=FluxRoutes::appPaths(targets);
+      FluxRoutes::addAppRoutes(routeRules,appPathRules);
     } else if (appMode) {
       for(int id:appPlan.ports.keys()){
         QString tag=id==status->ent->id?"proxy":outboundMap[id];
@@ -2256,6 +2234,9 @@ skip_multiple_jobs:
     }
 #endif
     for (const auto &rule : routeChain->get_route_rules(false, false, outboundMap)) {
+#ifdef Q_OS_WIN
+      if(appTun){FluxRoutes::appendAppTunRule(routeRules,rule.toObject());continue;}
+#endif
       routeRules.append(rule);
     }
 
@@ -2440,6 +2421,10 @@ skip_multiple_jobs:
     };
   }
 
+#ifdef Q_OS_WIN
+  if(appTun && !dataStore->routing->use_dns_object && !dataStore->fake_dns)
+    FluxRoutes::addAppDns(dnsRules,appPathRules);
+#endif
   // Underlying DNS
   auto dnsLocalAddress = dataStore->core_box_underlying_dns.isEmpty()
                              ? "local"

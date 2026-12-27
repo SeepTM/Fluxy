@@ -173,17 +173,22 @@ void AppProxyPanel::diagnostics(bool runNow){
  auto*v=new QVBoxLayout(&d);
  explain(v,"Проверка отправит DNS-запрос для github.com и запрос к настроенному тестовому адресу через текущий сервер. IP проверяется отдельно.");
  connect(actionButton(v,"Перехват • задержки и потери"),&QPushButton::clicked,&d,[this,&d]{
-   QDialog perf(&d);perf.setWindowTitle("Fluxy • Перехват");perf.resize(466,370);
+   QDialog perf(&d);perf.setWindowTitle("Fluxy • Перехват");perf.resize(486,444);
    auto *box=new QVBoxLayout(&perf);
    auto *summary=explain(box,"");
+   auto *reasons=explain(box,"");
    auto *chart=new QLabel;box->addWidget(chart);
-   explain(box,"Пики за последние 60 с. Мятный — обработка, синий — ожидание до обработки. Это локальные задержки. Потери очереди драйвера недоступны. Отбросы включают защитную блокировку.");
+   explain(box,"WinDivert. Пики за последние 60 с. Мятный — обработка, синий — ожидание до обработки. Это локальные задержки. Потери очереди драйвера недоступны. Отбросы включают защитную блокировку.");
    QTimer timer;QList<QPointF> samples;qint64 last=0;
    auto refresh=[&]{
+     if(active() && sessionTunMode){
+       summary->setText("Активен App-Only TUN. Счётчики WinDivert в этом режиме недоступны.");
+       reasons->clear();chart->clear();samples.clear();last=0;return;
+     }
      const auto msg=Fluxy::readJson(folder()+"/FluxyPerf.json");
      auto stamp=msg["time"].toInteger();
      if(!active() || token.isEmpty() || msg["token"].toString()!=token || GetTickCount64()-stamp>6500){
-       summary->setText("Нет свежих данных. Подключите приложения.");chart->clear();samples.clear();last=0;return;
+       summary->setText("Нет свежих данных. Подключите приложения.");reasons->clear();chart->clear();samples.clear();last=0;return;
      }
      if(stamp==last)return;
      last=stamp;
@@ -194,6 +199,13 @@ void AppProxyPanel::diagnostics(bool runNow){
      summary->setText(QString("Обработка %1 мс   •   Ожидание %2 мс\nПакетов %3   •   Ошибок отправки %4   •   Отбросов %5")
        .arg(samples.last().x(),0,'f',3).arg(samples.last().y(),0,'f',3)
        .arg(msg["packets"].toInteger()).arg(msg["errors"].toInteger()).arg(msg["drops"].toInteger()));
+     reasons->setText(QString("Отложено %1  •  Восстановлено UDP %2 / TCP %3\n"
+          "Срок истёк %4  •  Конфликт %5  •  Нет данных %6\n"
+          "Очередь полна %7  •  Отменено %8\n"
+          "Защита локальных портов %9  •  Другие блокировки %10")
+          .arg(msg["queued"].toInteger()).arg(msg["udp"].toInteger()).arg(msg["tcp"].toInteger())
+          .arg(msg["expired"].toInteger()).arg(msg["conflict"].toInteger()).arg(msg["unknown"].toInteger())
+          .arg(msg["full"].toInteger()).arg(msg["cancel"].toInteger()).arg(msg["listener"].toInteger()).arg(msg["policy"].toInteger()));
      QPixmap img(416,100);img.fill(QColor("#16212a"));QPainter paint(&img);
      paint.setPen(Qt::white);paint.drawText(6,16,QString::number(limit,'f',2)+" мс");
      int i=0;for(auto pt:samples){
