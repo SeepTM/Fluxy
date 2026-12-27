@@ -86,6 +86,7 @@ private:
     bool restartPending = false;
     bool cancelStarting = false;
     bool workerReportedStopped = false;
+    bool sessionTunMode = false;
     void *workerHandle = nullptr;
 
     void tick();

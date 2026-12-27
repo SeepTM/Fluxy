@@ -252,24 +252,36 @@ void AppProxyPanel::beginStart(int id,bool automatic) {
         QMessageBox::warning(this,tr("Прокси приложений"),tr("Сначала отключи TUN, системный прокси и System DNS."));
         return;
     }
-    if(!QFileInfo::exists(folder()+"/WinDivert.dll") || !QFileInfo::exists(folder()+"/WinDivert64.sys")){
-        setPhase(Idle,tr("Отсутствуют файлы встроенного сетевого перехвата (WinDivert).")); return;
+    auto prefs=Configs::windowSettings->settings();
+    const bool tunMode=FluxRoutes::useTunEngine(prefs);
+    if(tunMode){
+        if(!window->get_elevated_permissions()){
+            setPhase(Idle,tr("Для запуска App-Only TUN нужны права администратора Windows.")); return;
+        }
+    } else {
+        if(!QFileInfo::exists(folder()+"/WinDivert.dll") || !QFileInfo::exists(folder()+"/WinDivert64.sys")){
+            setPhase(Idle,tr("Отсутствуют файлы встроенного сетевого перехвата (WinDivert).")); return;
+        }
+        if(selectedPortReady() && !d->app_proxy_mode) {
+            setPhase(Idle,tr("Локальный порт 20868 уже занят. Освободи его перед подключением.")); return;
+        }
+        if(!automatic && QMessageBox::question(this,tr("Прокси приложений"),
+            tr("Будет запущен встроенный сетевой перехват (WinDivert) для выбранных путей. Windows может запросить права администратора. "
+               "Другие приложения не выбираются автоматически. Уже открытые подключения могут потребовать перезапуска приложения."),
+            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
     }
-    if(selectedPortReady() && !d->app_proxy_mode) {
-        setPhase(Idle,tr("Локальный порт 20868 уже занят. Освободи его перед подключением.")); return;
-    }
-    if(!automatic && QMessageBox::question(this,tr("Прокси приложений"),
-        tr("Будет запущен встроенный сетевой перехват для выбранных путей. Windows может запросить права администратора. "
-           "Другие приложения не выбираются автоматически. Уже открытые подключения могут потребовать перезапуска приложения."),
-        QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
-    auto prefs=Configs::windowSettings->settings();auto plan=FluxRoutes::make(selection(),prefs);
+    auto plan=FluxRoutes::make(selection(),prefs);
+    plan.tunMode=tunMode;
     if(plan.ports.size()>64||plan.ids.values().contains(-2)){setPhase(Idle,tr("Проверьте правила серверов. Допускается до 64 разных серверов."));return;}
     FluxRoutes::publish(plan);
+    sessionTunMode=tunMode;
     manualStop=false;requestedProfile=id;window->setProperty("fluxError",false);
     cancelStarting=false; restartPending=false; workerReportedStopped=false; stopMessage.clear();
     appliedSelection=selection();
     d->app_proxy_mode=true; elapsed.restart();
-    setPhase(Starting,tr("Запускаю выбранный профиль и локальный SOCKS5 127.0.0.1:20868…"));
+    setPhase(Starting,tunMode
+        ?tr("Запускаю App-Only TUN для выбранных приложений…")
+        :tr("Запускаю выбранный профиль и локальный SOCKS5 127.0.0.1:20868…"));
     window->profile_start(id,true);
 #else
     status->setText(tr("Этот режим доступен только в Windows."));
@@ -319,7 +331,7 @@ void AppProxyPanel::finishSession(const QString &message, bool stopCore) {
     if(history.session.isValid())history.end(message);
     if(wasActive&&!manualStop&&!Configs::dataStore->prepare_exit&&!restartPending)scheduleRecovery();
     wasActive=false;
-    closeWorkerHandle(); restartPending=false; cancelStarting=false; workerReportedStopped=false;
+    closeWorkerHandle(); restartPending=false; cancelStarting=false; workerReportedStopped=false; sessionTunMode=false;
     appliedSelection.clear(); token.clear();
     const bool had=Configs::dataStore->app_proxy_mode;
     Configs::dataStore->app_proxy_mode=false;
@@ -350,6 +362,14 @@ void AppProxyPanel::switchServer(int id){
     }
     if(!group || group->archive || profile->chain_link || !Configs::dataStore->core_running || current<0){
         Fluxy::toast(window,tr("Выберите доступный сервер или целую цепочку."));return;
+    }
+    if(sessionTunMode){
+        requestedProfile=id;
+        Configs::windowSettings->settings().setValue("flux/miniServer",requestedProfile);
+        elapsed.restart();
+        setPhase(Starting,tr("Меняю сервер App-Only TUN…"));
+        window->profile_start(id,true);
+        return;
     }
     advanceSwitch(change.begin(current,id));
 }
@@ -408,6 +428,18 @@ void AppProxyPanel::advanceSwitch(Fluxy::ProfileSwitch::Action action){
 void AppProxyPanel::requestRestart() {
     if(state!=Active || !validateSelection()) return;
     auto prefs=Configs::windowSettings->settings();
+    if(sessionTunMode){
+        const int id=requestedProfile>=0?requestedProfile:Configs::dataStore->started_id;
+        auto plan=FluxRoutes::make(selection(),prefs);
+        plan.tunMode=true;
+        if(plan.ports.size()>64||plan.ids.values().contains(-2)){Fluxy::toast(window,tr("Проверьте правила серверов."));return;}
+        FluxRoutes::publish(plan);
+        appliedSelection=selection();
+        elapsed.restart();
+        setPhase(Starting,tr("Перезапускаю App-Only TUN с новым списком…"));
+        window->profile_start(id,true);
+        return;
+    }
     if(FluxRoutes::make(selection(),prefs).ports!=FluxRoutes::current().ports){
         Fluxy::toast(window,tr("Для смены серверов отключите и подключите приложения заново."));return;
     }
@@ -418,6 +450,10 @@ void AppProxyPanel::requestStop() {
     window->setProperty("studioStartupHandled",true);
     if(state==Idle){setPhase(Idle,tr("Отключено пользователем."));return;}
     restartPending=false;
+    if(sessionTunMode){
+        finishSession(tr("Отключено пользователем."),true);
+        return;
+    }
     if(state==Stopping)return;
     if(state==Switching){
         status->setText(tr("Отменяю смену сервера…"));
@@ -439,6 +475,11 @@ void AppProxyPanel::holdRoutes(){
     setPhase(Guarded,message);Fluxy::toast(window,message);MW_show_log(message);
 }
 void AppProxyPanel::backendStopped(){
+    if(sessionTunMode){
+        if(state==Starting)finishSession(tr("Профиль остановился до запуска App-Only TUN."),false);
+        else if(state!=Idle)finishSession(tr("Профиль остановился. App-Only TUN отключён."),false);
+        return;
+    }
     if(state==Switching){
         if(manualStop)advanceSwitch(Fluxy::ProfileSwitch::Stop);
         else advanceSwitch(Fluxy::ProfileSwitch::Hold);
@@ -453,13 +494,22 @@ void AppProxyPanel::backendStopped(){
 void AppProxyPanel::tick(){
     if(state==Starting){
         const auto running=Configs::dataStore->started_id;
-        const bool ready=running>=0 && (requestedProfile<0 || requestedProfile==running) && selectedPortReady();
+        const bool ready=running>=0 && (requestedProfile<0 || requestedProfile==running) && (sessionTunMode || selectedPortReady());
         if(ready){
             if(cancelStarting) finishSession(tr("Подключение отменено."));
-            else launchWorker();
+            else if(sessionTunMode){
+                appliedSelection=selection();
+                setPhase(Active,tr("Подключено: App-Only TUN активен. Выбранные приложения идут через прокси, остальные — напрямую."));
+            } else launchWorker();
         }else if(elapsed.elapsed()>20000){
-            finishSession(cancelStarting?tr("Подключение отменено."):tr("Локальный SOCKS5 не запустился. Проверьте выбранный профиль в журнале Fluxy."));
+            finishSession(cancelStarting?tr("Подключение отменено."):(sessionTunMode
+                ?tr("App-Only TUN не запустился. Проверьте профиль и права администратора в журнале Fluxy.")
+                :tr("Локальный SOCKS5 не запустился. Проверьте выбранный профиль в журнале Fluxy.")));
         }
+        return;
+    }
+    if(sessionTunMode){
+        if(state==Active && Configs::dataStore->started_id<0) backendStopped();
         return;
     }
 
@@ -852,6 +902,10 @@ void AppProxyPanel::options(int tab){
     auto *primary=choice(autoPage,"Использовать");primary->addItem("Выберите сервер",-1);
     note(autoPage,"Проверка резерва раз в минуту. Ручная остановка отменяет восстановление.");
     auto *os=page("Windows");
+    auto *engine=choice(os,"Режим перехвата",{"App-Only TUN (рекомендуется)","WinDivert (классический)"});
+    engine->setItemData(0,"tun");engine->setItemData(1,"windivert");
+    engine->setCurrentIndex(FluxRoutes::useTunEngine(prefs)?0:1);
+    note(os,"App-Only TUN использует встроенный wintun (sing-box): проксирует только выбранные приложения (TCP, UDP/голос и DNS), остальные идут напрямую и без конфликтов с античитами/Zapret. WinDivert оставлен как запасной режим без виртуального адаптера. Изменение применится при следующем подключении.");
     auto *shell=new QCheckBox("«Добавить в Fluxy» в меню EXE и ярлыков");shell->setChecked(shellEnabled());os->addRow(shell);
     auto *key=new QKeySequenceEdit(QKeySequence(prefs.value("flux/appsKey").toString()));key->setMaximumSequenceLength(1);key->setClearButtonEnabled(true);os->addRow("Прокси приложений",key);
     if(auto *field=key->findChild<QLineEdit*>())field->setPlaceholderText(tr("Нажмите сочетание"));
@@ -907,6 +961,7 @@ void AppProxyPanel::options(int tab){
         prefs.setValue("flux/fastest",fastest->isChecked());
         prefs.setValue("flux/backup",backup->currentData());prefs.setValue("flux/resume",resume->isChecked());
         prefs.setValue("flux/trigger",trigger->currentData());prefs.setValue("flux/triggerServer",primary->currentData());
+        prefs.setValue("flux/engine",engine->currentData().toString());
         bool newKey=prefs.value("flux/appsKey").toString()!=shortcut;prefs.setValue("flux/appsKey",shortcut);
         prefs.sync();if(prefs.status()!=QSettings::NoError){QMessageBox::warning(&d,"Fluxy","Не удалось сохранить параметры.");return;}
         if(newKey)window->RegisterHotkey(false);

@@ -2044,18 +2044,34 @@ skip_multiple_jobs:
     status->inbounds += inboundObj;
   }
 
-  // Dedicated loopback SOCKS ingress for the native selected-application engine.
+  // Dedicated ingress for the selected-application engine (App-Only TUN or WinDivert).
 #ifdef Q_OS_WIN
   const bool appMode=dataStore->app_proxy_mode && !status->forTest && !status->forExport && !blockAll;
   const auto appPlan=appMode?FluxRoutes::current():FluxRoutes::Plan{};
-  if (appMode) {
+  const bool appTun=appMode && appPlan.tunMode;
+  if (appMode && !appTun) {
     for(int id:appPlan.ports.keys())status->inbounds+=appPlan.inbound(id);
     status->inbounds += QJsonObject{{"tag","app-proxy-in"},{"type","mixed"},{"listen","127.0.0.1"},{"listen_port",20868}};
   }
+#else
+  const bool appTun=false;
 #endif
   // tun-in
-  if ((dataStore->spmode_vpn && !status->forTest) || blockAll) {
-    status->inbounds += BuildTunInbound(directIPSets, directIPCIDRs);
+  if ((dataStore->spmode_vpn && !status->forTest) || blockAll || appTun) {
+    auto tunInbound = BuildTunInbound(directIPSets, directIPCIDRs);
+#ifdef Q_OS_WIN
+    if (appTun) {
+      tunInbound["auto_route"] = true;
+      tunInbound["strict_route"] = false;
+      auto exclude = tunInbound["route_exclude_address"].toArray();
+      const QStringList lanCidrs = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4"};
+      for (const auto &cidr : lanCidrs) {
+        if (!exclude.contains(cidr)) exclude.append(cidr);
+      }
+      tunInbound["route_exclude_address"] = exclude;
+    }
+#endif
+    status->inbounds += tunInbound;
   }
 
   // ntp
@@ -2121,14 +2137,14 @@ skip_multiple_jobs:
 
   // manage routing section
   auto routeObj = QJsonObject();
-  if (dataStore->spmode_vpn || blockAll) {
+  if (dataStore->spmode_vpn || blockAll || appTun) {
     routeObj["auto_detect_interface"] = true;
   }
   if (!status->forTest) {
-    if (dataStore->connection_statistics || ChainNeedsProcessLookup(routeChain)) {
+    if (dataStore->connection_statistics || ChainNeedsProcessLookup(routeChain) || appTun) {
       routeObj["find_process"] = true;
     }
-    routeObj["final"] = outboundIDToString(routeChain->defaultOutboundID);
+    routeObj["final"] = appTun ? QStringLiteral("direct") : outboundIDToString(routeChain->defaultOutboundID);
 
     if (!dataStore->routing->domain_strategy.isEmpty()) {
       auto resolveRule = std::make_shared<RouteRule>();
@@ -2197,7 +2213,30 @@ skip_multiple_jobs:
     }
     auto routeRules = status->xrayRuntime.transportRules;
 #ifdef Q_OS_WIN
-    if (appMode) {
+    if (appTun) {
+      routeRules.prepend(QJsonObject{{"inbound", QJsonArray{"tun-in"}}, {"port", 53}, {"action", "hijack-dns"}});
+      routeRules.prepend(QJsonObject{{"inbound", QJsonArray{"tun-in"}}, {"protocol", "dns"}, {"action", "hijack-dns"}});
+      routeRules.prepend(QJsonObject{{"inbound", QJsonArray{"tun-in"}}, {"action", "sniff"}});
+      QMap<QString, QJsonArray> byOutbound;
+      for (auto it = appPlan.ids.cbegin(); it != appPlan.ids.cend(); ++it) {
+        const int id = it.value();
+        QString tag = (id >= 0 && id != status->ent->id) ? outboundMap[id] : QStringLiteral("proxy");
+        if (tag.isEmpty() || tag == "direct" || tag == "block") {
+          status->result->error = "Fluxy: маршрут приложения недоступен.";
+          return;
+        }
+        const QFileInfo fi(it.key());
+        byOutbound[tag].append(FluxRoutes::pathRegex(it.key(), fi.isDir()));
+      }
+      for (auto it = byOutbound.cbegin(); it != byOutbound.cend(); ++it) {
+        routeRules += QJsonObject{
+            {"inbound", QJsonArray{"tun-in"}},
+            {"process_path_regex", it.value()},
+            {"action", "route"},
+            {"outbound", it.key()},
+        };
+      }
+    } else if (appMode) {
       for(int id:appPlan.ports.keys()){
         QString tag=id==status->ent->id?"proxy":outboundMap[id];
         if(tag.isEmpty()||tag=="direct"||tag=="block"){status->result->error="Fluxy: маршрут приложения недоступен.";return;}
@@ -2297,7 +2336,7 @@ skip_multiple_jobs:
     dnsServers += tailDns;
   } else {
     auto remoteDnsObj =
-        BuildDnsObject(dataStore->routing->remote_dns, dataStore->spmode_vpn);
+        BuildDnsObject(dataStore->routing->remote_dns, dataStore->spmode_vpn || appTun);
     remoteDnsObj["tag"] = "dns-remote";
     remoteDnsObj["domain_resolver"] = "dns-local";
     remoteDnsObj["detour"] = tagProxy;
@@ -2306,7 +2345,7 @@ skip_multiple_jobs:
 
   // Direct
   auto directDNSAddress = dataStore->routing->direct_dns;
-  auto directDnsObj = BuildDnsObject(directDNSAddress, dataStore->spmode_vpn);
+  auto directDnsObj = BuildDnsObject(directDNSAddress, dataStore->spmode_vpn || appTun);
   directDnsObj["tag"] = "dns-direct";
   directDnsObj["domain_resolver"] = "dns-local";
 
@@ -2395,7 +2434,7 @@ skip_multiple_jobs:
   auto dnsLocalAddress = dataStore->core_box_underlying_dns.isEmpty()
                              ? "local"
                              : dataStore->core_box_underlying_dns;
-  auto dnsLocalObj = BuildDnsObject(dnsLocalAddress, dataStore->spmode_vpn);
+  auto dnsLocalObj = BuildDnsObject(dnsLocalAddress, dataStore->spmode_vpn || appTun);
   dnsLocalObj["tag"] = "dns-local";
   dnsServers += dnsLocalObj;
 
