@@ -22,6 +22,9 @@ struct Fixture {
         Configs::dataStore = &settings;
         Configs::profileManager = &profiles;
         window = &target;
+        // Existing switch scenarios start with an outage and a verified backup.
+        tester.failingTunId = 7;
+        tester.tunFailureSince = QDateTime::currentSecsSinceEpoch()-10;
         uiCallbacks.clear();
         uiMessages.clear();
     }
@@ -32,6 +35,46 @@ struct Fixture {
     }
 };
 
+void networkOutage() {
+    {
+        ++scenarios;
+        Fixture f;
+        f.settings.started_id=7;
+        f.add(7);
+        f.add(8);
+        f.tester.workingProxyPool={7,8};
+        f.tester.HandleProxyFailure(7,2);
+        check(uiCallbacks.size()==1,"reconnect","old session queued a switch");
+        f.tester.healthCheckInFlight=true;
+        f.tester.activeProxyFailureCount=2;
+        f.tester.ResetActiveHealth();
+        flushInertCallbacks();
+        check(f.target.requests.empty(),"reconnect","old switch cannot change the new session");
+        check(!f.tester.healthCheckInFlight && f.tester.activeProxyFailureCount==0 &&
+              f.tester.failingTunId==-1,"reconnect","new session starts with clean health state");
+    }
+    for (bool apps : {false,true}) {
+        ++scenarios;
+        Fixture f;
+        f.settings.started_id=7;
+        f.settings.spmode_vpn=!apps;
+        f.settings.app_proxy_mode=apps;
+        f.settings.auto_test_tun_failover=true;
+        f.tester.failingTunId=-1;
+        f.add(7);
+        auto backup=f.add(8);
+        backup->last_auto_test_time-=120;
+        f.tester.workingProxyPool={7,8};
+        for(int i=1;i<=8;++i) f.tester.HandleProxyFailure(7,i);
+        flushInertCallbacks();
+        check(f.target.requests.empty(),"outage","cached backup never stops active session");
+        f.tester.tunFailureSince=QDateTime::currentSecsSinceEpoch()-5;
+        backup->last_auto_test_time=QDateTime::currentSecsSinceEpoch();
+        f.tester.HandleProxyFailure(7,9);
+        flushInertCallbacks();
+        check(f.target.requests.size()==(apps?0u:1u),"outage","only ordinary TUN uses verified backup");
+    }
+}
 void matrix() {
     // Removing the TUN-only guard, applying it globally, reversing its polarity,
     // or returning before failure bookkeeping must make these tests fail.
@@ -138,7 +181,7 @@ void absentWindowRemainsSafe() {
 void staleSwitchesAreCancelled() {
     for (const QString change : {"manual-switch", "manual-stop", "disabled", "tun-disabled",
                                  "shutdown", "core-stopped", "backup-deleted", "backup-unhealthy",
-                                 "backup-removed-from-pool", "tester-stopped"}) {
+                                 "backup-removed-from-pool", "tester-stopped", "apps-started", "backup-stale", "recovered"}) {
         ++scenarios;
         const std::string name = "pending failover / " + change.toStdString();
         Fixture fixture;
@@ -158,6 +201,9 @@ void staleSwitchesAreCancelled() {
         if (change == "core-stopped") fixture.settings.core_running = false;
         if (change == "backup-deleted") fixture.profiles.profiles.remove(8);
         if (change == "backup-unhealthy") backup->is_working = false;
+        if (change == "apps-started") fixture.settings.app_proxy_mode = true;
+        if (change == "backup-stale") backup->last_auto_test_time -= 120;
+        if (change == "recovered") fixture.tester.failingTunId = -1;
         if (change == "backup-removed-from-pool") fixture.tester.workingProxyPool.clear();
         if (change == "tester-stopped") fixture.tester.Stop();
         flushInertCallbacks();
@@ -265,6 +311,7 @@ void staleNoBackupMessageIsCancelled() {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     std::cout << "Qt compiled: " << QT_VERSION_STR << "; runtime: " << qVersion() << '\n';
+    networkOutage();
     matrix();
     changedSettingIsReadAtNextDecision();
     unavailableBackupIsPruned();

@@ -33,6 +33,12 @@ inline QString lightSheet(QString css,QColor accent){
   QPushButton#studioLink:hover {background:%3;}
  QHeaderView::section,QMenu,QTabWidget::pane {background:#edf3f7;color:#152631;}
  QLabel#studioBrand,QLabel#studioSection,QLabel#studioPageTitle,QLabel#studioWorkspaceTitle {color:#182d37;}
+ QFrame#fluxOptionCard,QListWidget#fluxSettingsNav,QDialog QGroupBox,QFrame#studioServerFilters,QFrame#studioLogViews {background:white;border-color:#d5dfe5;}
+ QListWidget#fluxSettingsNav::item:selected {background:%3;color:#182b34;}
+ QListWidget#fluxSettingsNav::item:hover:!selected {background:#edf3f6;color:#182b34;}
+ QTabWidget#fluxSettingsTabs::pane,QDialog#DialogBasicSettings QTabWidget#tabWidget::pane,QScrollArea#fluxSettingsPage,QScrollArea#fluxSettingsPage > QWidget > QWidget {background:#f4f7f9;border:none;}
+ QLabel#fluxHint {color:#516876;}
+ QPushButton#fluxApply {background:%1;color:%2;}
   )").arg(accent.name(),StudioAccent::accessibleForeground(accent).name(),
           StudioAccent::composite(accent,Qt::white,0.20).name(),
           StudioAccent::ensureContrast(accent,QColor("#edf2f5"),4.5).name());

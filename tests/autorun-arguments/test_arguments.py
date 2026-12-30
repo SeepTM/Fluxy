@@ -120,12 +120,17 @@ DataStore *dataStore = &instance;
 QString applicationPath;
 QString getApplicationPath() { return applicationPath; }
 '''
-    for signature in ('static QStringList AutoRun_Arguments(', 'static QString Windows_QuoteArgument(', 'static QString DesktopEntry_QuoteArgument('):
+    # Exercise both target branches independently of the test host.
+    if 'static QStringList AutoRun_Arguments(' in source:
+        helper = function(source, 'static QStringList AutoRun_Arguments(')
+        code += helper.replace('#ifdef Q_OS_WIN', '#if 1') + '\n'
+        code += helper.replace('#ifdef Q_OS_WIN', '#if 0').replace('AutoRun_Arguments(', 'DesktopArguments(') + '\n'
+    for signature in ('static QString Windows_QuoteArgument(', 'static QString DesktopEntry_QuoteArgument('):
         if signature in source:
             code += function(source, signature) + '\n'
-    code += function(source, 'QString Windows_GenAutoRunString(') + '\n'
+    code += function(source, 'QString Windows_GenAutoRunString() {') + '\n'
     if 'QString Unix_GenAutoRunString(' in source:
-        code += function(source, 'QString Unix_GenAutoRunString(') + '\n'
+        code += function(source, 'QString Unix_GenAutoRunString(').replace('AutoRun_Arguments()', 'DesktopArguments()') + '\n'
         unix = source.split('#ifdef Q_OS_UNIX', 1)[1]
         if '<< Unix_GenAutoRunString()' not in unix:
             raise ValueError('Unix writer no longer uses the tested serializer')
@@ -151,6 +156,7 @@ int main() {
                 if (plainExecutable) applicationPath = windows ? R"(C:\NekoBox\nekobox.exe)" : "/tmp/nekobox";
                 QStringList expected{applicationPath, "-tray"};
                 if (enabled) { expected << "-appdata"; if (!path.isEmpty()) expected << path; }
+                else if (windows) expected << "-portable";
                 auto command = windows ? Windows_GenAutoRunString() : Unix_GenAutoRunString();
                 rows.append(QJsonObject{{"kind", windows ? "windows" : "desktop"}, {"command", command}, {"expected", QJsonArray::fromStringList(expected)}});
             }

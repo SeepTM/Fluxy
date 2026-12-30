@@ -2062,7 +2062,17 @@ skip_multiple_jobs:
     auto tunInbound = BuildTunInbound(directIPSets, directIPCIDRs);
 #ifdef Q_OS_WIN
     if (appTun) {
-      FluxRoutes::tuneAppInbound(tunInbound);
+      if(appPlan.ids.isEmpty()){
+        status->result->error="Fluxy: нет выбранных приложений для App-Only TUN.";
+        return;
+      }
+      if(!dataStore->vpn_ipv6){
+        auto addresses=tunInbound["address"].toArray();
+        addresses.append(getTunAddress6());
+        tunInbound["address"]=addresses;
+      }
+      FluxRoutes::tuneAppInbound(tunInbound,appPlan.separateUdp);
+      if(!appPlan.tunAlias.isEmpty())tunInbound["interface_name"]=appPlan.tunAlias;
     }
 #endif
     status->inbounds += tunInbound;
@@ -2223,7 +2233,7 @@ skip_multiple_jobs:
         targets.append({it.key(),tag,fi.isDir()});
       }
       appPathRules=FluxRoutes::appPaths(targets);
-      FluxRoutes::addAppRoutes(routeRules,appPathRules);
+      FluxRoutes::addAppRoutes(routeRules,appPathRules,appPlan.exclusions);
     } else if (appMode) {
       for(int id:appPlan.ports.keys()){
         QString tag=id==status->ent->id?"proxy":outboundMap[id];
@@ -2328,6 +2338,10 @@ skip_multiple_jobs:
   } else {
     auto remoteDnsObj =
         BuildDnsObject(dataStore->routing->remote_dns, dataStore->spmode_vpn || appTun);
+    if(appTun && (remoteDnsObj["type"]=="local" || remoteDnsObj["type"]=="dhcp")){
+      status->result->error="Fluxy: для App TUN нужен удалённый DNS через прокси. Укажите адрес сервера вместо local или DHCP.";
+      return;
+    }
     remoteDnsObj["tag"] = "dns-remote";
     remoteDnsObj["domain_resolver"] = "dns-local";
     remoteDnsObj["detour"] = tagProxy;
@@ -2422,8 +2436,8 @@ skip_multiple_jobs:
   }
 
 #ifdef Q_OS_WIN
-  if(appTun && !dataStore->routing->use_dns_object && !dataStore->fake_dns)
-    FluxRoutes::addAppDns(dnsRules,appPathRules);
+  if(appTun)
+    FluxRoutes::addAppDns(dnsRules,appPathRules,appPlan.exclusions);
 #endif
   // Underlying DNS
   auto dnsLocalAddress = dataStore->core_box_underlying_dns.isEmpty()
@@ -2436,11 +2450,13 @@ skip_multiple_jobs:
   dns["servers"] = dnsServers;
   dns["rules"] = dnsRules;
 
-  if (!dataStore->routing->dns_final_out_direct) {
+  if (appTun || !dataStore->routing->dns_final_out_direct) {
     dns["final"] = "dns-remote";
   }
 
-  if (dataStore->routing->use_dns_object) {
+  // A global custom DNS object would replace the per-process rules and
+  // could also redefine dns-remote without the proxy detour.
+  if (dataStore->routing->use_dns_object && !appTun) {
     dns = QString2QJsonObject(dataStore->routing->dns_object);
   }
 

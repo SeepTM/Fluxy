@@ -19,6 +19,8 @@ struct QString : std::string {
   bool isEmpty() const { return empty(); }
   bool startsWith(const char *prefix) const { return starts_with(prefix); }
   QString trimmed() const { return *this; } // All fixture inputs are ASCII, trimmed.
+  QString simplified() const { return *this; }
+  QString left(int n) const { return substr(0,n); }
   QString mid(std::size_t offset) const { return substr(offset); }
   QString toUtf8() const { return *this; }
   static QString fromUtf8(const QString &value) { return value; }
@@ -38,6 +40,8 @@ struct QByteArray : QString {
 };
 template <class T> struct QList : std::vector<T> {
   using std::vector<T>::vector;
+  bool isEmpty() const { return this->empty(); }
+  void removeIf(auto predicate) { std::erase_if(static_cast<std::vector<T>&>(*this),predicate); }
   QList &operator<<(const T &value) { this->push_back(value); return *this; }
   QList &operator+=(const T &value) { return *this << value; }
   void append(const T &value) { this->push_back(value); }
@@ -50,9 +54,12 @@ template <class T> struct QList : std::vector<T> {
   }
 };
 template <class K, class V> struct QMap : std::map<K, V> {
+  void insert(const K &k,const V &v) { (*this)[k]=v; }
+  QList<V> values() const { QList<V> out; for(auto &item:*this)out<<item.second; return out; }
   int count() const { return static_cast<int>(this->size()); }
 };
 template <class T> using QSet = std::set<T>;
+using QJsonArray=QList<QString>;
 template <class T> T &asKeyValueRange(T &map) { return map; }
 struct QObject { static QString tr(const char *text) { return text; } };
 struct QDateTime { static long long currentMSecsSinceEpoch() { return 100000; } };
@@ -100,6 +107,11 @@ struct SyntheticBean {
 inline std::map<int, QList<int>> savedGroups;
 inline QList<int> savedProfiles;
 struct ProxyEntity {
+  bool isValid() const { return true; }
+  bool chain_link=false;
+  struct Chain { QList<int> list; };
+  std::shared_ptr<Chain> ChainBean() const { return {}; }
+  QString DisplayName() const { return name; }
   int id = -1, gid = -1;
   QString type = "synthetic", serverAddress = "example.invalid", name = "synthetic";
   int serverPort = 1;
@@ -150,6 +162,7 @@ struct ProfileManager {
   void lock() {}
   void unlock() {}
   bool AddProfileBatch(const QList<std::shared_ptr<ProxyEntity>> &, int = -1);
+  bool AddProfileBatch(const QList<std::shared_ptr<ProxyEntity>> &, int, bool);
   void BatchDeleteProfiles(const QList<int> &, int = -1);
 };
 inline ProfileManager manager;

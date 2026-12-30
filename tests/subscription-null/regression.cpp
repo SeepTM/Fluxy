@@ -3,9 +3,13 @@
 #include <iostream>
 
 namespace Subscription {
+constexpr std::size_t MaxRecords=100000;
+void subscriptionError(const QString &) {}
 inline QList<std::shared_ptr<Configs::ProxyEntity>> incoming;
 inline int nullKeys = 0;
 struct RawUpdater {
+  QList<int> chain_imports;
+  void FinalizeChains() {}
   int gid_add_to = -1;
   QMap<Configs::ProfileFilterKey, bool> ignore_map;
   QList<std::shared_ptr<Configs::ProxyEntity>> proxies;
@@ -22,7 +26,7 @@ struct RawUpdater {
 struct GroupUpdater {
   void Update(const std::function<void(std::shared_ptr<Configs::Group>)>,
               const QString &, int, bool = false, bool = false,
-              const QMap<QString, QString> & = {}, const QByteArray & = {}, bool = false);
+              const QMap<QString, QString> & = {}, const QByteArray & = {}, bool = false, bool = false);
 };
 }
 #include "production.inc"
@@ -47,17 +51,18 @@ auto group(int gid, QList<int> ids) {
 void run(const std::shared_ptr<Configs::Group> &value,
          QList<std::shared_ptr<Configs::ProxyEntity>> incoming = {}) {
   Subscription::incoming = std::move(incoming);
+  const bool empty=Subscription::incoming.empty();
   int finishes = 0;
   Subscription::GroupUpdater updater;
   updater.Update([&](const auto &finished) {
     ++finishes; check(finished == value, "completion refers to original group");
   }, "https://example.invalid/synthetic", value->id);
-  check(finishes == 1, "one pre-finish callback");
+  check(finishes == (empty ? 0 : 1), "only a valid response completes");
   check(Subscription::nullKeys == 0, "no null key reaches subscription matching");
   drainJobs();
   check(Configs::savedGroups.at(value->id) == value->profiles,
         "saved membership matches final group membership");
-  check(value->extra->sub_last_update == 100, "subscription metadata update retained");
+  check(value->extra->sub_last_update == (empty ? 0 : 100), "empty replies preserve metadata");
 }
 void preserved(const std::shared_ptr<Configs::Group> &value, const QList<int> &expected) {
   check(value->profiles == expected, "group membership and ordering retained");
@@ -147,7 +152,9 @@ void clearBoundary(bool explicitClear) {
   for (int i = 0; i < (explicitClear ? 2 : 1001); ++i) ids << 900 + i;
   auto value = group(1, ids);
   run(value, {profile(-1, "new")});
-  preserved(value, {10001});
+  if (explicitClear) ids.clear();
+  ids << 10001;
+  preserved(value, ids);
   check(Configs::savedProfiles == QList<int>{10001}, "clear mode retains existing add behavior");
   noDeletion(); // Missing records do not cause database deletion, even in clear mode.
 }

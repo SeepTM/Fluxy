@@ -2067,9 +2067,26 @@ static void removeExactDuplicates(RawUpdater &parser){
   parser.proxies=std::move(unique);
 }
 
+bool GroupUpdater::setGroupHwid(const std::shared_ptr<Configs::Group> &group, bool enabled) {
+  if (!group || group->archive || !group->is_subscription) return false;
+  auto extra=group->getExtraUnlocked();
+  const auto origin=hwidOrigin(QUrl(extra->url));
+  if (origin.isEmpty()) return false;
+  const auto previousScope=extra->hwid_scope;
+  const bool previousEnabled=extra->enable_hwid;
+  extra->hwid_scope=enabled ? origin : QStringLiteral("off");
+  // Older imports saved a deny in the custom header settings. Only an
+  // explicit choice for this subscription may change it.
+  if (extra->enable_custom_headers) extra->enable_hwid=enabled;
+  if (extra->Save()) return true;
+  extra->hwid_scope=previousScope;
+  extra->enable_hwid=previousEnabled;
+  return false;
+}
+
 void GroupUpdater::ImportPaste(const QString &text,bool remote,
     const std::function<void(std::shared_ptr<Configs::Group>)> &after,
-    const std::function<void()> &finish){
+    const std::function<void()> &finish, bool grantHwid){
   auto fail=[finish](QString error){subscriptionError(error);if(finish)finish();};
   if(remote){
     const auto url=canonicalLink(text);
@@ -2082,18 +2099,19 @@ void GroupUpdater::ImportPaste(const QString &text,bool remote,
     }
     auto create=[](bool *ok,bool *add,const QString&){*ok=*add=true;return QString{};};
     if(match){
+      if(grantHwid && !setGroupHwid(match,true))return fail(tr("Не удалось сохранить разрешение на отправку HWID."));
       AsyncUpdateGroup(match,[after](auto group){
         after(group);
         MW_dialog_message("SubUpdater","select-group:"+QString::number(group->id));
       },create,finish);
     }else{
-      // Adding an arbitrary URL never opts it into device identification.
+      // Inherit the global setting unless the user opted in for this URL.
       runOnNewThread([=,this]{
         int gid=-1;
         Update([&](auto group){
           gid=group->id;
           after(group);
-        },url,-1,true,true,{},{},!isBuzzHost(QUrl(url)));
+        },url,-1,true,true,{},{},false,grantHwid);
         if(gid>=0)MW_dialog_message("SubUpdater","select-group:"+QString::number(gid));
         emit asyncUpdateCallback(gid);
         if(finish)finish();
@@ -2143,7 +2161,6 @@ void GroupUpdater::AsyncUpdateGroup(
         std::shared_ptr<const Configs::GroupExtra>)> &updater
 ){
     if (group->is_subscription){
-        bool send_hwid;
         auto extra = group->getExtra();
         bool custom_payload = extra->enable_custom_payload;
         if (custom_payload && updater != nullptr){
@@ -2153,12 +2170,7 @@ void GroupUpdater::AsyncUpdateGroup(
             }
         }
         QByteArray payload = {};
-        bool headers_enabled;
-        if ((headers_enabled = extra->enable_custom_headers)){
-            send_hwid = extra->enable_hwid;
-        } else {
-            send_hwid = Configs::dataStore->sub_send_hwid;
-        }
+        const bool headers_enabled = extra->enable_custom_headers;
         QMap<QString, QString> headers;
         // Never accept a device identity from a custom request header.
         if (headers_enabled){
@@ -2169,7 +2181,7 @@ void GroupUpdater::AsyncUpdateGroup(
         if (custom_payload){
             payload = extra->text_payload.toUtf8();
         }
-        AsyncUpdate(PreFinishJob, extra->url, info, group->id, finish, headers, payload, headers_enabled && !send_hwid);
+        AsyncUpdate(PreFinishJob, extra->url, info, group->id, finish, headers, payload, headers_enabled && !extra->enable_hwid);
     }
 };
 
@@ -2240,7 +2252,7 @@ void GroupUpdater::Update(
     const std::function<void(std::shared_ptr<Configs::Group>)> PreFinishJob,
     const QString &_str, int _sub_gid, bool _not_sub_as_url, bool _auto_name,
     const QMap<QString, QString> &headers,
-    const QByteArray & array, bool no_hwid) {
+    const QByteArray & array, bool no_hwid, bool grantHwid) {
   //
   QMutexLocker lock(&importMutex);
   Configs::dataStore->imported_count = 0;
@@ -2273,6 +2285,14 @@ void GroupUpdater::Update(
                 QObject::tr("Requesting subscription: %1").arg(groupName));
 
     const bool buzz = isBuzzHost(endpoint);
+    QString scope;
+    if (group) {
+      const auto extra=group->getExtra();
+      no_hwid = no_hwid || (extra->enable_custom_headers && !extra->enable_hwid);
+      scope=extra->hwid_scope;
+    } else if (grantHwid) {
+      scope=hwidOrigin(endpoint);
+    }
     if (canonicalLink(content).isEmpty())
       return subscriptionError(QObject::tr("Для загрузки требуется корректная ссылка HTTPS."));
     QByteArray body;
@@ -2303,7 +2323,8 @@ void GroupUpdater::Update(
         Configs_network::BuildSession(endpoint.toString(QUrl::FullyEncoded), false, session,
             buzzHeaders(userAgent, id, QSysInfo::productType() == "windows" ? "Windows" : QSysInfo::productType(), QSysInfo::productVersion()));
       } else {
-        const bool allowed=allowDevice(Configs::dataStore->sub_send_hwid,no_hwid,false,false);
+        const bool allowed=ordinaryHwidAllowed(Configs::dataStore->sub_send_hwid,no_hwid,scope,endpoint);
+        if (!allowed) permissionHint=QObject::tr(" HWID не отправлен. При вставке ссылки отметьте «Отправлять HWID этой подписке».");
         auto safe=filteredHeaders(headers,false);
         for(auto it=safe.begin();it!=safe.end();){
           const auto key=it.key().trimmed().toLower();
@@ -2408,6 +2429,7 @@ void GroupUpdater::Update(
   rawUpdater->ignore_map.clear();
   QString change_text;
   QList<int> ProfilesToDrop;
+  QSet<int> unresolvedIds;
   QJsonArray removed;
   int missing=0;
   auto recordMissing=[&](const auto &profile){
@@ -2463,6 +2485,7 @@ void GroupUpdater::Update(
     _sub_gid=rawUpdater->gid_add_to=group->id;
     auto extra=group->getExtraUnlocked();
     extra->url=originalUrl;
+    if(grantHwid)extra->hwid_scope=hwidOrigin(QUrl(originalUrl));
     if(no_hwid){extra->enable_custom_headers=true;extra->enable_hwid=false;}
   }
   if (group != nullptr) {
@@ -2475,6 +2498,7 @@ void GroupUpdater::Update(
       for(const auto &p:rawUpdater->proxies)if(p)incoming.insert(Configs::ProfileFilterKey(p,false),true);
       for(int id:group->profiles){
         auto p=Configs::profileManager->GetProfile(id);
+        if(!p && id!=Configs::dataStore->started_id)unresolvedIds.insert(id);
         if(p&&!incoming.contains(Configs::ProfileFilterKey(p,false)))recordMissing(p);
       }
       // Keep old rows until their replacements have been written.
@@ -2505,6 +2529,14 @@ void GroupUpdater::Update(
     change_text += QObject::tr("--- Dropt %1 proxies\n").arg(ProfilesToDrop.count());
   }
   MW_show_log(">>>>>>>> " + QObject::tr("Process complete, applying..."));
+  if (group && !unresolvedIds.empty()) {
+    // BatchDeleteProfiles skips missing records. After a successful full
+    // replacement, unlink stale IDs without deleting any unreadable beans.
+    group->profiles.removeIf([&](int id){
+      return id!=Configs::dataStore->started_id && unresolvedIds.contains(id);
+    });
+    group->Save();
+  }
   Configs::profileManager->BatchDeleteProfiles(ProfilesToDrop);
   }
   

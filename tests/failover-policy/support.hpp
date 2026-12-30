@@ -12,6 +12,7 @@
 #include <QThread>
 #include <QTimer>
 #include <atomic>
+#include <QDateTime>
 #include <QString>
 #include <functional>
 #include <iostream>
@@ -27,11 +28,13 @@ struct InMemorySettings {
     bool core_running = true;
     bool prepare_exit = false;
     bool spmode_vpn = false;
+    bool app_proxy_mode = false;
     bool auto_test_tun_failover = false;
     int auto_test_working_pool_size = 10;
     int started_id = -1;
 };
 struct InMemoryProfile {
+    qint64 last_auto_test_time = QDateTime::currentSecsSinceEpoch();
     bool is_working = true;
     int saveCalls = 0;
     std::function<void()> onSave;
@@ -73,6 +76,10 @@ public:
     mutable QRecursiveMutex workingPoolMutex;
     QList<int> workingProxyPool;
     int activeProxyFailureCount = 2;
+    bool healthCheckInFlight = false;
+    void ResetActiveHealth();
+    int failingTunId = -1;
+    qint64 tunFailureSince = 0;
     QList<QList<int>> emittedPools;
     std::vector<std::pair<int, int>> emittedFailovers;
     int noBackupSignals = 0;

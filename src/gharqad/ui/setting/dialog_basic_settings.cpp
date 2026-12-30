@@ -1,5 +1,6 @@
 #include <nekobox/ui/setting/dialog_basic_settings.h>
 #include <nekobox/ui/MainWindowState.hpp>
+#include <nekobox/ui/SettingsNavigation.hpp>
 
 #include <3rdparty/qv2ray/v2/ui/widgets/editors/w_JsonEditor.hpp>
 #include <nekobox/configs/proxy/Preset.hpp>
@@ -13,6 +14,10 @@
 #include <nekobox/dataStore/ResourceEntity.hpp>
 
 #include <QStyleFactory>
+#include <QListWidget>
+#include <QScrollArea>
+#include <QScreen>
+#include <QTabBar>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QMessageBox>
@@ -466,6 +471,47 @@ DialogBasicSettings::DialogBasicSettings(MainWindow *parent)
     });
     ui->default_core_path->setChecked(core_path == "");
     ui->default_icons_path->setChecked(icons_path == "");
+    ui->sub_send_hwid->setText(tr("Отправлять HWID и данные устройства"));
+    ui->label_custom_hwid_params->setText(tr("Свой HWID и параметры устройства"));
+    ui->user_agent_hint->setObjectName("fluxHint");
+    ui->hide_core_connections->setText(tr("Скрывать соединения ядра Fluxy"));
+    ui->groupBox_core->setTitle(tr("Fluxy Core  •  sing-box"));
+    ui->groupBox_auto_test->setFlat(false);
+    ui->groupBox_auto_test->setTitle(tr("Проверка доступности серверов"));
+    ui->gridLayout_7->setVerticalSpacing(13);
+    ui->gridLayout_7->setColumnStretch(1,1);
+    ui->gridLayout_auto_test->setVerticalSpacing(12);
+    for(auto *group:ui->tab_6->findChildren<QGroupBox*>())group->setFlat(false);
+    setWindowTitle(tr("Fluxy • Настройки"));
+    setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+    auto *tabs=ui->tabWidget;
+    auto *heading=new QLabel(this);heading->setObjectName("studioSection");
+    auto *grid=ui->gridLayout;grid->setContentsMargins(18,18,18,16);grid->setSpacing(14);
+    grid->addWidget(heading,0,3);grid->setColumnStretch(3,1);grid->setRowStretch(1,1);
+    const QStringList names={tr("Общие"),tr("Интерфейс"),tr("Подписки"),tr("Ядро"),tr("Безопасность"),tr("Автотесты"),tr("Запуск")};
+    const int count=tabs->count();
+    for(int i=0;i<count;++i){
+        auto *page=tabs->widget(i);
+        const auto title=names.value(i,tabs->tabText(i));
+        tabs->removeTab(i);
+        auto *scroll=new QScrollArea(tabs);scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
+        auto *content=new QWidget;auto *column=new QVBoxLayout(content);
+        column->setContentsMargins(0,0,8,0);column->setSpacing(0);
+        if(page==ui->tab_3 || page==ui->tab_5){
+            auto *card=new QFrame;card->setObjectName("fluxOptionCard");
+            auto *body=new QVBoxLayout(card);body->setContentsMargins(10,12,10,12);body->addWidget(page);
+            column->addWidget(card);
+        }else column->addWidget(page);
+        // removeTab hides its page; a nested layout does not undo that flag.
+        page->show();
+        column->addStretch();
+        scroll->setObjectName("fluxSettingsPage");scroll->setWidget(content);content->setAutoFillBackground(false);
+        tabs->insertTab(i,scroll,title);
+    }
+    grid->addWidget(Fluxy::settingsNavigation(tabs,heading),0,0,2,1);
+    ui->buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Сохранить"));
+    ui->buttonBox->button(QDialogButtonBox::Ok)->setObjectName("fluxApply");
+    resize(QSize(1010,720).boundedTo(screen()->availableGeometry().size()-QSize(40,70)));
 }
 
 DialogBasicSettings::~DialogBasicSettings() {
@@ -475,7 +521,7 @@ DialogBasicSettings::~DialogBasicSettings() {
 void DialogBasicSettings::accept() {
     const auto userAgent = ui->user_agent->currentText().trimmed();
     if (!Subscription::validUserAgent(userAgent)) {
-        ui->tabWidget->setCurrentWidget(ui->tab_3);
+        ui->tabWidget->setCurrentIndex(2);
         QMessageBox::warning(this, tr("Идентификатор приложения"),
                              tr("Введите User-Agent одной строкой без управляющих символов."));
         ui->user_agent->setFocus();

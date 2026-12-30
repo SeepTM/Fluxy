@@ -11,6 +11,16 @@
 #include <vector>
 
 using QString = std::string;
+struct QStringLiteral : QString {
+    using QString::QString;
+    QStringLiteral &arg(int value) {
+        auto pos=find('%');
+        if(pos!=npos) replace(pos,2,std::to_string(value));
+        return *this;
+    }
+};
+void MW_dialog_message(const char *,const char *) {}
+void runOnUiThread(const std::function<void()> &callback) { callback(); }
 struct QObject {
     static QString tr(const char *text) { return text; }
 };
@@ -47,8 +57,12 @@ struct QElapsedTimer {
     }
 };
 struct QProcess {
+    enum ExitStatus { NormalExit, CrashExit };
+    int exitCode() const { return 1; }
+    ExitStatus exitStatus() const { return CrashExit; }
     enum ProcessState { NotRunning, Starting, Running };
     ProcessState current = Running;
+    ProcessState state() const { return current; }
     std::function<void(ProcessState)> callback;
     int kills = 0;
     int waits = 0;
@@ -71,6 +85,7 @@ void connect(QProcess *process, void (QProcess::*)(QProcess::ProcessState),
 }
 namespace Configs {
 struct DataStore {
+    bool app_proxy_mode = false;
     bool core_running = true;
     bool prepare_exit = false;
     int started_id = 42;
@@ -113,6 +128,8 @@ struct CoreProcess : QObject {
     QProcess process;
     QMutex restarting;
     QElapsedTimer coreRestartTimer;
+    int restartAttempts = 0;
+    unsigned long long restartGeneration = 0;
     bool failed_to_start = false;
     bool started = true;
     int start_profile_when_core_is_up = -1;
@@ -122,6 +139,7 @@ struct CoreProcess : QObject {
     CoreProcess();
     void Restart();
     void Start() {
+        ++restartGeneration;
         ++starts;
         startObservedReset = !started;
         startObservedLock = restarting.held.test();
@@ -159,6 +177,17 @@ struct Fixture {
 };
 
 int main() {
+    for (bool apps : {false,true}) {
+        Fixture f;
+        f.data.app_proxy_mode=apps;
+        f.mainWindow.duringStop=[&]{f.data.started_id=-1919;};
+        f.crash();
+        check("server captured before cleanup; no ordinary fallback for apps",
+              f.core.start_profile_when_core_is_up==(apps?-1:42));
+        f.data.prepare_exit=true;
+        deliver();
+        check("exit cancels pending restart",f.core.starts==0);
+    }
     {
         Fixture f;
         f.crash();
@@ -170,7 +199,14 @@ int main() {
         check("first crash preserves the selected profile", f.core.start_profile_when_core_is_up == 42);
         deliver();
         check("queued restart invokes Start", f.core.starts == 1 && f.data.core_running);
-        now += 1;
+        f.data.started_id=-1919;
+        for(int delay : {1500,4000}) {
+            now += 1;
+            f.crash();
+            check("bounded retry delay",pending.size()==1 && pending.front().delay==delay);
+            check("pre-readiness crash retains original server",f.core.start_profile_when_core_is_up==42);
+            deliver();
+        }
         f.crash();
         check("rapid crash still stops automatic retries", pending.empty());
         check("rapid crash still reports the rate limit",
@@ -178,7 +214,7 @@ int main() {
         check("rapid crash resets the restart timer", !f.core.coreRestartTimer.isValid());
         check("rapid crash releases the lock", !f.core.restarting.held.test());
         f.core.Restart();
-        check("explicit restart after rapid crash reaches Start", f.core.starts == 2);
+        check("explicit restart after rapid crash reaches Start", f.core.starts == 4);
         check("explicit restart after rapid crash marks core running", f.data.core_running);
         check("explicit restart after rapid crash releases its lock", !f.core.restarting.held.test());
         f.crash();
@@ -188,14 +224,40 @@ int main() {
         Fixture f;
         f.crash();
         deliver();
-        now = 1000 + elapsed;
+        now += elapsed;
         f.crash();
         const bool limited = elapsed < 10000;
-        check("rate-limit boundary retains less-than 10 seconds", pending.empty() == limited);
+        check("delay resets after ten seconds running", pending.size()==1 && pending.front().delay==(limited?1500:200));
         check("rate-limit boundary releases lock on either outcome", !f.core.restarting.held.test());
-        check("rate-limit boundary resets timer only when limited",
-              f.core.coreRestartTimer.isValid() != limited);
+        check("uptime timer remains valid", f.core.coreRestartTimer.isValid());
         check("rate-limit boundary still performs cleanup", f.mainWindow.stops == 2);
+    }
+    {
+        Fixture f;
+        f.crash();
+        f.core.Restart();
+        f.crash();
+        deliver();
+        check("old timer cannot restart a later crashed process", f.core.starts==1 && pending.size()==1);
+        deliver();
+        check("latest timer handles the crash",f.core.starts==2 && pending.empty());
+    }
+    {
+        Fixture f;
+        bool ok=true;
+        for(int i=0;i<10000 && ok;++i){
+            now+=60000;
+            for(int delay : {200,1500,4000}){
+                f.crash();
+                if(pending.size()!=1 || pending.front().delay!=delay || f.core.restarting.held.test()){
+                    ok=false;
+                    break;
+                }
+                deliver();
+            }
+            logs.clear();
+        }
+        check("10000 bursts finish without lock or timer leaks",ok && pending.empty() && f.core.starts==30000);
     }
     for (int earlyExit = 0; earlyExit < 3; ++earlyExit) {
         Fixture f;

@@ -68,8 +68,17 @@ void ProxyAutoTester::Start() {
     RunTestCycle();
 }
 
-void ProxyAutoTester::Stop() {
+void ProxyAutoTester::ResetActiveHealth() {
+    QMutexLocker lock(&workingPoolMutex);
     ++runGeneration;
+    healthCheckInFlight = false;
+    activeProxyFailureCount = 0;
+    failingTunId = -1;
+    tunFailureSince = 0;
+}
+
+void ProxyAutoTester::Stop() {
+    ResetActiveHealth();
     testTimer->stop();
     healthCheckTimer->stop();
     isTestingInProgress = false;
@@ -83,7 +92,6 @@ void ProxyAutoTester::Reset() {
     lastTestTime.clear();
     failureCount.clear();
     currentTestOffset = 0;
-    activeProxyFailureCount = 0;
     const auto pool = workingProxyPool;
     poolLock.unlock();
     emit workingPoolUpdated(pool);
@@ -144,55 +152,54 @@ void ProxyAutoTester::CheckActiveProxyHealth() {
         return;
     }
 
-    // Test the active proxy
-    QList<int> testIds;
-    testIds.append(activeProxyId);
+    // App sessions have their own monitor. Never start overlapping probes or
+    // attribute a delayed result to a later connection with the same ID.
+    if (Configs::dataStore->app_proxy_mode || Configs::dataStore->prepare_exit) return;
+    QMutexLocker lock(&workingPoolMutex);
+    if (healthCheckInFlight) return;
+    healthCheckInFlight = true;
+    const auto generation = runGeneration.load();
+    lock.unlock();
 
-    runOnNewThread([=, this] {
-        libcore::TestReq req;
-        req.url = getTargetUrl().toStdString();
-        req.test_timeout_ms = Configs::dataStore->url_test_timeout_ms;
-        req.test_current = true;
-
-        // untagged the core would measure route.final, not the profile
-        if (!proxy->IsFullConfig()) req.outbound_tags.push_back("proxy");
-
-        bool rpcOK;
+    libcore::TestReq req;
+    req.url = getTargetUrl().toStdString();
+    req.test_timeout_ms = Configs::dataStore->url_test_timeout_ms;
+    req.test_current = true;
+    if (!proxy->IsFullConfig()) req.outbound_tags.push_back("proxy");
+    const auto threshold = getLatencyThreshold();
+    runOnNewThread([guard=QPointer<ProxyAutoTester>(this), generation, activeProxyId, req, threshold]() mutable {
+        bool rpcOK = false;
         auto result = API::defaultClient->Test(&rpcOK, req);
-
-        if (!rpcOK || !result.has_value() || result->results.empty()) {
-            activeProxyFailureCount++;
-            logStatus(QString("Active proxy health check failed (attempt %1/%2)")
-                .arg(activeProxyFailureCount).arg(getRetryCount()));
-
-            if (activeProxyFailureCount >= getRetryCount()) {
-                emit activeProxyFailed(activeProxyId);
-                HandleProxyFailure(activeProxyId, activeProxyFailureCount);
+        const bool received = rpcOK && result && !result->results.empty();
+        const bool healthy = received && result->results.front().error.empty() &&
+            result->results.front().latency_ms > 0 && result->results.front().latency_ms < threshold;
+        runOnUiThread([guard, generation, activeProxyId, healthy] {
+            if (!guard) return;
+            QMutexLocker poolLock(&guard->workingPoolMutex);
+            if (generation != guard->runGeneration.load()) return;
+            guard->healthCheckInFlight = false;
+            const auto *store = Configs::dataStore;
+            if (store->prepare_exit || !store->core_running || store->app_proxy_mode ||
+                store->started_id != activeProxyId || !guard->isEnabled()) return;
+            if (healthy) {
+                guard->activeProxyFailureCount = 0;
+                guard->failingTunId = -1;
+                if (auto active = Configs::profileManager->GetProfile(activeProxyId)) {
+                    active->is_working = true;
+                    active->last_auto_test_time = QDateTime::currentSecsSinceEpoch();
+                    active->Save();
+                }
+                return;
             }
-            return;
-        }
-
-        const auto &res = result->results[0];
-        bool isHealthy = res.error.empty() && res.latency_ms > 0
-                        && res.latency_ms < getLatencyThreshold();
-
-        if (isHealthy) {
-            activeProxyFailureCount = 0; // Reset failure count on success
-            QMutexLocker poolLock(&workingPoolMutex);
-            proxy->is_working = (true);
-            proxy->last_auto_test_time = QDateTime::currentSecsSinceEpoch();
-            proxy->Save();
-        } else {
-            activeProxyFailureCount++;
-            logStatus(QString("Active proxy unhealthy: %1 (attempt %2/%3)")
-                .arg(QString::fromUtf8(res.error.c_str()))
-                .arg(activeProxyFailureCount).arg(getRetryCount()));
-
-            if (activeProxyFailureCount >= getRetryCount()) {
-                emit activeProxyFailed(activeProxyId);
-                HandleProxyFailure(activeProxyId, activeProxyFailureCount);
+            const int attempts = ++guard->activeProxyFailureCount;
+            guard->logStatus(QString("Active proxy health check failed (attempt %1/%2)")
+                .arg(attempts).arg(guard->getRetryCount()));
+            if (attempts >= guard->getRetryCount()) {
+                emit guard->activeProxyFailed(activeProxyId);
+                if (generation == guard->runGeneration.load())
+                    guard->HandleProxyFailure(activeProxyId, attempts);
             }
-        }
+        });
     });
 }
 
@@ -211,15 +218,21 @@ void ProxyAutoTester::HandleProxyFailure(int proxyId, int attemptCount) {
     // Remove from working pool
     workingProxyPool.removeAll(proxyId);
     const auto pool = workingProxyPool;
+    if (Configs::dataStore->spmode_vpn && Configs::dataStore->started_id == proxyId &&
+        failingTunId != proxyId) {
+        failingTunId = proxyId;
+        tunFailureSince = QDateTime::currentSecsSinceEpoch();
+    }
     poolLock.unlock();
     emit workingPoolUpdated(pool);
 
     // The TUN failover setting does not change proxy-mode behavior.
-    if (Configs::dataStore->started_id == proxyId &&
+    if (!Configs::dataStore->app_proxy_mode && Configs::dataStore->started_id == proxyId &&
         (!Configs::dataStore->spmode_vpn || isTunFailoverEnabled())) {
         int nextProxyId = GetNextWorkingProxy();
 
         if (nextProxyId >= 0) {
+            if (Configs::dataStore->spmode_vpn && !isBackupAvailable(nextProxyId)) return;
             logStatus(QString("Triggering automatic failover from proxy %1 to %2").arg(proxyId).arg(nextProxyId));
             emit failoverTriggered(proxyId, nextProxyId);
 
@@ -252,14 +265,20 @@ void ProxyAutoTester::HandleProxyFailure(int proxyId, int attemptCount) {
 bool ProxyAutoTester::canDeliverFailover(int proxyId, quint64 generation) const {
     return generation == runGeneration.load() && isEnabled() &&
            !Configs::dataStore->prepare_exit && Configs::dataStore->core_running &&
-           proxyId == Configs::dataStore->started_id &&
+           !Configs::dataStore->app_proxy_mode && proxyId == Configs::dataStore->started_id &&
            (Configs::dataStore->spmode_vpn ? isTunFailoverEnabled() : true);
 }
 
 bool ProxyAutoTester::isBackupAvailable(int proxyId) const {
     QMutexLocker poolLock(&workingPoolMutex);
     const auto backup = Configs::profileManager->GetProfile(proxyId);
-    return backup && backup->is_working && workingProxyPool.contains(proxyId);
+    if (!backup || !backup->is_working || !workingProxyPool.contains(proxyId)) return false;
+    if (!Configs::dataStore->spmode_vpn) return true;
+    // Do not tear down a working adapter on the strength of a cached result
+    // from before the outage. Wait for a successful backup test.
+    return failingTunId == Configs::dataStore->started_id &&
+           backup->last_auto_test_time > tunFailureSince &&
+           backup->last_auto_test_time >= QDateTime::currentSecsSinceEpoch()-60;
 }
 
 int ProxyAutoTester::GetNextWorkingProxy() {

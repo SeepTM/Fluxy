@@ -110,6 +110,8 @@ class DnsBootstrap(unittest.TestCase):
             "-std=c++20", "-fPIC", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-O1",
             "-I", str(temp), str(HERE / "driver.cpp"), "-o", str(cls.binary)]
         command += shlex.split(os.environ.get("EXTRA_CXXFLAGS", "")) + qt_flags()
+        if os.name == "nt":
+            command.append("-lws2_32")
         subprocess.run(command, check=True, timeout=90)
         cls.observations = []
         cls.addClassCleanup(cls.save_observations)

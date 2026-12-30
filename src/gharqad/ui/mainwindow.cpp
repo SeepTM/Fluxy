@@ -1318,7 +1318,34 @@ MainWindow::MainWindow(QWidget *parent)
       Fluxy::toast(this,tr("Проверяю список серверов…"));
       Subscription::groupUpdater->ImportPaste(dialog.input.text,dialog.input.remote,post_update_job,[]{
           runOnUiThread([]{mw_sub_updating=false;});
-      });
+      },dialog.grantHwid);
+    });
+    auto *groupHwid=menu->addAction(tr("Отправлять HWID этой подписке"));
+    groupHwid->setCheckable(true);
+    connect(menu,&QMenu::aboutToShow,this,[groupHwid]{
+      const auto group=Configs::profileManager->CurrentGroup();
+      const auto extra=group && group->is_subscription && !group->archive ? group->getExtra() : nullptr;
+      const bool available=extra && !Subscription::hwidOrigin(QUrl(extra->url)).isEmpty();
+      groupHwid->setVisible(available);
+      groupHwid->setChecked(available && Subscription::ordinaryHwidAllowed(Configs::dataStore->sub_send_hwid,
+          extra->enable_custom_headers && !extra->enable_hwid,extra->hwid_scope,QUrl(extra->url)));
+    });
+    connect(groupHwid,&QAction::triggered,this,[this,groupHwid](bool checked){
+      groupHwid->setChecked(!checked);
+      CHECK_SETTINGS_ACCESS_W
+      const auto group=Configs::profileManager->CurrentGroup();
+      if(!group || !group->is_subscription)return;
+      const auto origin=Subscription::hwidOrigin(QUrl(group->getExtra()->url));
+      if(origin.isEmpty())return;
+      if(checked && QMessageBox::question(this,tr("HWID подписки"),
+          tr("Отправлять на %1 HWID, модель устройства, тип и версию ОС при каждом обновлении этой подписки?").arg(origin),
+          QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+      if(group!=Configs::profileManager->CurrentGroup() || Subscription::hwidOrigin(QUrl(group->getExtra()->url))!=origin)return;
+      if(!Subscription::GroupUpdater::setGroupHwid(group,checked)){
+        Fluxy::toast(this,tr("Не удалось сохранить настройку HWID."));return;
+      }
+      groupHwid->setChecked(checked);
+      ui->menu_update_subscription->trigger();
     });
     auto *hwid=menu->addAction(tr("HWID подписок…"));
     connect(hwid,&QAction::triggered,this,[this]{
@@ -1328,7 +1355,12 @@ MainWindow::MainWindow(QWidget *parent)
       const auto extra=group && group->is_subscription ? group->getExtra() : nullptr;
       const bool buzz=extra && Subscription::buzzEndpoint(QUrl(extra->url));
       QString permissionHint;
-      if(extra && extra->enable_custom_headers && !extra->enable_hwid)
+      if(extra && !Subscription::hwidOrigin(QUrl(extra->url)).isEmpty()){
+        const bool allowed=Subscription::ordinaryHwidAllowed(Configs::dataStore->sub_send_hwid,
+            extra->enable_custom_headers && !extra->enable_hwid,extra->hwid_scope,QUrl(extra->url));
+        permissionHint=allowed ? tr("Отправка HWID для выбранной подписки включена.")
+            : tr("Отправка отключена. Включить: Подписки → Отправлять HWID этой подписке.");
+      }else if(extra && extra->enable_custom_headers && !extra->enable_hwid)
         permissionHint=tr("В выбранной группе отправка ID запрещена. Проверьте настройки заголовков группы.");
       else if(!Configs::dataStore->sub_send_hwid && buzz && !store.value("flux/buzzId",false).toBool())
         permissionHint=tr("Передача ID отключена. Включить: Подписки → ID установки для Buzz.");
@@ -2669,6 +2701,7 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
     if (info == "FluxyCoreLost") {
       setProperty("fluxError",true);
 #ifdef Q_OS_WIN
+      setProperty("studioCoreReady",false);
       if(appProxyPanel)appProxyPanel->coreLost();
 #endif
     }else if (info == "Crashed") {
@@ -2692,15 +2725,17 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
         Fluxy::toast(this,tr("Профиль импортирован. Проверьте режим и подключитесь вручную."));
       }
 #endif
-      if (Configs::dataStore->remember_spmode.contains("system_proxy")) {
-        set_spmode_system_proxy(true, false);
-      }
-      if (Configs::dataStore->remember_spmode.contains("vpn") ||
-          Configs::dataStore->flag_restart_tun_on) {
-        set_spmode_vpn(true, false);
-      }
-      if (Configs::dataStore->flag_dns_set) {
-        set_system_dns(true);
+      bool restoreModes = true;
+#ifdef Q_OS_WIN
+      restoreModes = !Configs::dataStore->app_proxy_mode && !(appProxyPanel && appProxyPanel->recovering());
+#endif
+      if (restoreModes) {
+        if (Configs::dataStore->remember_spmode.contains("system_proxy"))
+          set_spmode_system_proxy(true, false);
+        if (Configs::dataStore->remember_spmode.contains("vpn") ||
+            Configs::dataStore->flag_restart_tun_on)
+          set_spmode_vpn(true, false);
+        if (Configs::dataStore->flag_dns_set) set_system_dns(true);
       }
 #ifdef Q_OS_WIN
       bool valid=false;
@@ -4607,7 +4642,7 @@ bool mw_sub_updating = false;
 void MainWindow::on_menu_update_subscription_triggered() {
   CHECK_SETTINGS_ACCESS_W
   auto group = Configs::profileManager->CurrentGroup();
-  if (!group->is_subscription || mw_sub_updating) {
+  if (!group || !group->is_subscription || mw_sub_updating) {
     return;
   }
 
@@ -5139,11 +5174,7 @@ void MainWindow::on_tabWidget_customContextMenuRequested(const QPoint &p) {
                   tr("Remove %1?")
                       .arg(Configs::profileManager->groups[id]->name)) ==
                   QMessageBox::StandardButton::Yes) {
-            /*if (running != nullptr) {
-              if (running->gid == id) {
-                profile_stop(false, true, false);
-              }
-            }*/
+            if (!prepareGroupRemoval(id)) return;
             Configs::profileManager->DeleteGroup(id);
             MW_dialog_message(Dialog_DialogManageGroups, "refresh-1");
           }

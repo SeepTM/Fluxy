@@ -12,6 +12,7 @@
 #endif
 
 #include <QSystemTrayIcon>
+#include <nekobox/ui/ConnectionWatch.hpp>
 #include <QtConcurrent>
 #include <QSettings>
 #include <nekobox/dataStore/Configs.hpp>
@@ -203,7 +204,9 @@ public:
 
     void set_icons_from_flag(bool set);
 
-    void profile_stop(bool crash = false, bool block = false, bool manual = false);
+    void profile_stop(bool crash = false, bool block = false, bool manual = false,
+                      bool disableSystemProxy = false);
+    bool prepareGroupRemoval(int gid);
 
     bool set_spmode_system_proxy(bool enable, bool save = true);
 
@@ -390,6 +393,7 @@ private:
     int icon_status = -1;
     std::shared_ptr<Configs::ProxyEntity> running;   // guarded by runningMutex
     mutable QMutex runningMutex;
+    Fluxy::ConnectionWatch connectionWatch;
     // profile start/stop assign `running` on a worker thread while the UI thread
     // and the test threads read it, so nobody touches the member directly
     std::shared_ptr<Configs::ProxyEntity> runningCopy();

@@ -5,6 +5,9 @@ file(GLOB_RECURSE PLATFORM_SOURCES_GLOB
     ${NYXARIA}/sys/windows/*.h
 )
 set(PLATFORM_SOURCES ${PLATFORM_SOURCES_GLOB})
+if(NKR_VERSION STREQUAL "DYNAMIC" AND NOT NKR_DEFAULT_VERSION STREQUAL PROJECT_VERSION)
+    message(FATAL_ERROR "Fluxy updater and Windows FileVersion must agree. Use '-DNKR_DEFAULT_VERSION=${PROJECT_VERSION}' or clear the CMake cache.")
+endif()
 
 set(PLATFORM_LIBRARIES wininet wsock32 ws2_32 user32 rasapi32 iphlpapi ntdll wbemuuid)
 include(cmake/windows/generate_product_version.cmake)
@@ -22,6 +25,8 @@ generate_product_version(
         VERSION_PATCH ${PROJECT_VERSION_PATCH}
         VERSION_REVISION ${PROJECT_VERSION_TWEAK}
 )
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/VersionResource.rc" PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/VersionInfo.h")
 set(GUI_TYPE WIN32)
 if (MINGW)
     embeed_resources()

@@ -2,7 +2,7 @@
 
 // Optional mirror of the application log into a file.
 //
-// Enabled by setting the NEKOBOX_LOG_FILE environment variable to a file path
+// Enabled by setting the FLUXY_LOG_FILE environment variable to a file path
 // before starting the program. Every line that goes to the log tab (GUI
 // messages and nekobox_core output) and every Qt message is appended to that
 // file with a timestamp. Without the variable nothing is written.
@@ -20,7 +20,7 @@ namespace LogFile {
 
 inline QString &path() {
   static QString value = [] {
-    const QString env = qEnvironmentVariable("NEKOBOX_LOG_FILE");
+    const QString env = qEnvironmentVariable("FLUXY_LOG_FILE",qEnvironmentVariable("NEKOBOX_LOG_FILE"));
     // Resolve once, before the program changes its working directory.
     return env.isEmpty() ? QString() : QFileInfo(env).absoluteFilePath();
   }();

@@ -25,6 +25,7 @@ struct Settings {
 Settings *dataStore = &settings;
 }
 using Configs::dataStore;
+void MW_show_log(const QString &) {}
 
 #include "production.inc"
 

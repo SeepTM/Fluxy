@@ -17,12 +17,14 @@
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSignalBlocker>
-#include <QSplitter>
+#include <QFrame>
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <QStackedWidget>
+#include <QButtonGroup>
 
 QuickRoutesWidget::QuickRoutesWidget(QWidget *parent) : QWidget(parent) {
     auto *root = new QVBoxLayout(this);
@@ -30,14 +32,24 @@ QuickRoutesWidget::QuickRoutesWidget(QWidget *parent) : QWidget(parent) {
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(6);
 
-    auto *splitter = new QSplitter(Qt::Vertical, this);
-    splitter->setChildrenCollapsible(false);
-    splitter->setHandleWidth(10);
-    splitter->addWidget(makeSection(tr("Applications"), &processTable, tr("Application"), true));
-    splitter->addWidget(makeSection(tr("Domains"), &domainTable, tr("Domain"), false));
-    splitter->setStretchFactor(0, 1);
-    splitter->setStretchFactor(1, 1);
-    root->addWidget(splitter, 1);
+    auto *card = new QFrame(this);card->setObjectName("fluxOptionCard");
+    auto *choices = new QHBoxLayout(card);choices->setContentsMargins(7,6,7,6);
+    auto *buttons = new QButtonGroup(card);
+    auto *pages = new QStackedWidget(this);
+    pages->addWidget(makeSection(tr("Правила для программ"), &processTable, tr("Application"), true));
+    pages->addWidget(makeSection(tr("Правила для доменов"), &domainTable, tr("Domain"), false));
+    auto choice=[&](QString title,QTableWidget *table,int index){
+        auto *button=new QPushButton(card);button->setCheckable(true);
+        buttons->addButton(button,index);choices->addWidget(button);
+        auto update=[=]{button->setText(title+"  ·  "+QString::number(table->rowCount()));};
+        connect(table->model(),&QAbstractItemModel::rowsInserted,button,update);
+        connect(table->model(),&QAbstractItemModel::rowsRemoved,button,update);
+        connect(table->model(),&QAbstractItemModel::modelReset,button,update);
+        update();button->setChecked(index==0);
+    };
+    choice(tr("Программы"),processTable,0);choice(tr("Домены"),domainTable,1);
+    choices->addStretch();root->addWidget(card);root->addWidget(pages,1);
+    connect(buttons,&QButtonGroup::idClicked,pages,&QStackedWidget::setCurrentIndex);
 
     auto *saveRow = new QHBoxLayout();
     auto *hint = new QLabel(tr("Application routes match the .exe name. Use Tun mode to capture apps that do not use the system proxy. Saving restarts the core."));
@@ -70,12 +82,16 @@ QWidget *QuickRoutesWidget::makeSection(const QString &title, QTableWidget **tab
     header->addStretch();
     auto *addButton = new QPushButton(tr("Add"));
     auto *removeButton = new QPushButton(tr("Remove"));
+    removeButton->setEnabled(false);
     header->addWidget(addButton);
     header->addWidget(removeButton);
     layout->addLayout(header);
 
     auto *created = new QTableWidget(0, 2, section);
     setupTable(created, firstHeader);
+    connect(created,&QTableWidget::itemSelectionChanged,removeButton,[=]{
+        removeButton->setEnabled(!created->selectionModel()->selectedRows().isEmpty());
+    });
     layout->addWidget(created, 1);
     *table = created;
 
@@ -106,7 +122,9 @@ void QuickRoutesWidget::setupTable(QTableWidget *table, const QString &firstHead
     table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
     table->horizontalHeader()->setHighlightSections(false);
-    table->verticalHeader()->setVisible(false);
+    // Cell editors consume clicks; keep the row handle available for removal.
+    table->verticalHeader()->setVisible(true);
+    table->verticalHeader()->setMinimumWidth(32);
     table->setColumnWidth(1, 176);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setSelectionMode(QAbstractItemView::ExtendedSelection);

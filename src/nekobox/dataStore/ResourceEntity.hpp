@@ -8,7 +8,7 @@
 #include <QDir>
 
 #ifdef Q_OS_WIN
-  #define NKR_CORE_NAME "nekobox_core.exe"
+  #define NKR_CORE_NAME "FluxyCore.exe"
 #else
   #define NKR_CORE_NAME "nekobox_core"
 #endif

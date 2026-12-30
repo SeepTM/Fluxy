@@ -1,4 +1,4 @@
-/* NekoBox Studio — native Qt design system. Dark ink, teal state, quiet surfaces. */
+/* Fluxy Studio — native Qt design system. */
 QWidget { color: #dce5ed; selection-background-color: #203b33; selection-color: #ecfcfb; }
 QMainWindow, QDialog { background: #101216; }
 QFrame#studioHero { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #162c36,stop:0.6 #18242f,stop:1 #141e29); border: 1px solid #2a4350; border-radius: 12px; }
@@ -199,9 +199,21 @@ QWidget#studioWorkspace QTabWidget::pane { background: transparent; border: 0; t
 QWidget#studioWorkspace QTabBar::tab { font-size: 13px; padding: 6px 12px; margin-bottom: 6px; }
 QWidget#studioWorkspace QTabBar::scroller { width: 30px; }
 QWidget#studioWorkspace QTabBar QToolButton { padding: 0; border: 0; background: #1c2126; }
-QFrame#studioServerFilters, QFrame#appProxyActions, QFrame#studioLogViews {
-    background: transparent; border: 0;
+QFrame#studioServerFilters, QFrame#appProxyActions, QFrame#studioLogViews, QFrame#fluxOptionCard,
+QListWidget#fluxSettingsNav, QDialog QGroupBox {
+    background: #171b1f; border: 1px solid #2d343a; border-radius: 12px;
 }
+QDialog QGroupBox { margin-top: 16px; padding: 14px 10px 9px; }
+QDialog QGroupBox::title { color: #bdc9d2; left: 14px; padding: 0 6px; }
+QListWidget#fluxSettingsNav { padding: 7px; outline: none; }
+QListWidget#fluxSettingsNav::item { padding: 11px 12px; margin: 2px 0; border-radius: 7px; font-weight: 600; }
+QListWidget#fluxSettingsNav::item:hover { background: #252b30; }
+QListWidget#fluxSettingsNav::item:selected { background: #203b33; color: #65e5bd; }
+QTabWidget#fluxSettingsTabs::pane, QDialog#DialogBasicSettings QTabWidget#tabWidget::pane, QScrollArea#fluxSettingsPage,
+QScrollArea#fluxSettingsPage > QWidget > QWidget { background: #101216; border: none; }
+QLabel#fluxHint { font-size: 12px; color: #aab4bf; }
+QPushButton#fluxApply { background: #65e5bd; color: #10291f; font-weight: 650; padding: 8px 18px; }
+QPushButton#fluxApply:hover { background: #8fedcd; }
 QWidget#studioWorkspace QPushButton, QWidget#studioWorkspace QToolButton,
 QWidget#studioOptions QPushButton {
     font-size: 13px; color: #eef0ef; background: #20252a;

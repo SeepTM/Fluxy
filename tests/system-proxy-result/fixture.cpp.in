@@ -7,10 +7,14 @@
 #include <utility>
 
 QStringList logs;
+struct QMessageBox {
+    static void warning(void *, const QString &, const QString &text) { logs.append(text); }
+};
 void MW_show_log(const QString &message) { logs.append(message); }
 namespace Configs {
 struct ProxyType { int value = 2; };
 struct DataStore {
+    bool app_proxy_mode = false;
     ProxyType selected;
     ProxyType *inbound_proxy_type = &selected;
     bool core_running = true;

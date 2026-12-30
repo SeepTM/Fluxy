@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 SOURCE = 'src/gharqad/stats/autotester/ProxyAutoTester.cpp'
 BASELINE = 'a536846c9c74dd8fb104dce3319cbd9672920bb3'
 SIGNATURES = (
+    'void ProxyAutoTester::ResetActiveHealth()',
     'void ProxyAutoTester::Stop()',
     'bool ProxyAutoTester::isEnabled() const',
     'bool ProxyAutoTester::canDeliverFailover(',
@@ -53,7 +54,7 @@ def mutate(source, name):
     elif name == 'invert-checkbox':
         old, new = gate, '(!Configs::dataStore->spmode_vpn || !isTunFailoverEnabled())'
     elif name == 'ignore-active-id':
-        old, new = 'Configs::dataStore->started_id == proxyId', 'true'
+        old, new = '!Configs::dataStore->app_proxy_mode && Configs::dataStore->started_id == proxyId', '!Configs::dataStore->app_proxy_mode'
     elif name == 'skip-failure-bookkeeping':
         old = 'void ProxyAutoTester::HandleProxyFailure(int proxyId, int attemptCount) {'
         new = old + '\n    if (Configs::dataStore->spmode_vpn && !isTunFailoverEnabled()) return;'

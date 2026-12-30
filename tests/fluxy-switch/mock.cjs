@@ -8,10 +8,10 @@ QByteArray fixture;
 int fixtureStatus=200;
 QStringList redirects;
 QStringList requests;
-void capture(const QString &url,bool,cpr::Session&,const QMap<QString,QString>& headers,const QByteArray & = {}){
-    captured=headers;requests<<url;
-}
-cpr::Response offlineReply(){
+cpr::Response offlineReply(cpr::Session &session, const QString &url){
+    captured.clear();requests<<url;
+    for(const auto &[key,value]:session.GetHeader())
+        captured.insert(QString::fromStdString(key),QString::fromStdString(value));
     cpr::Response response;
     response.text=fixture.toStdString();
     response.status_code=fixtureStatus;
@@ -23,5 +23,5 @@ cpr::Response offlineReply(){
     response.header["subscription-userinfo"]="upload=1024; download=2048; total=8192; expire=2000000000";
     response.header["X-Device-Limit"]="3";
     return response;
-}`).replaceAll("Configs_network::BuildSession(","capture(").replace("session.Get()","offlineReply()");
+}`).replace("session.Get()","offlineReply(session,address)");
 fs.writeFileSync(process.argv[2],source);

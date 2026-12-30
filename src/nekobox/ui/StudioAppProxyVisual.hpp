@@ -1,6 +1,7 @@
 #pragma once
 #include <nekobox/ui/StudioDesign.hpp>
 #include <QFileInfo>
+#include <QComboBox>
 #include <QDir>
 #include <QListWidget>
 #include <QPainter>
@@ -61,6 +62,8 @@ public:
     }
 };
 struct AppProxyPresentation {
+    QComboBox *engine=nullptr;
+    QLabel *sessionEngine=nullptr;
     QListWidget *list=nullptr;
     QPushButton *add=nullptr,*addFolder=nullptr,*remove=nullptr,*start=nullptr,*restart=nullptr,*stop=nullptr;
     QLabel *status=nullptr,*selectionStatus=nullptr;
@@ -70,7 +73,9 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     auto *layout=new QVBoxLayout(widget);
     widget->setObjectName("studioAppsPanel");
     auto *library=new QPushButton("Библиотека и серверы приложений",widget);
-    auto *quick=new QHBoxLayout;layout->addLayout(quick);
+    auto *tools=frame("fluxOptionCard",widget);layout->addWidget(tools);
+    auto *toolLayout=new QVBoxLayout(tools);toolLayout->setContentsMargins(12,11,12,11);toolLayout->setSpacing(9);
+    auto *quick=new QHBoxLayout;toolLayout->addLayout(quick);
     library->setObjectName("fluxLibrary");quick->addWidget(library,1);
     auto *browser=new QPushButton("Добавить браузер",widget);browser->setObjectName("fluxBrowser");quick->addWidget(browser);
     layout->setContentsMargins(0,0,0,0); layout->setSpacing(10);
@@ -87,7 +92,7 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     process->setToolTip(QStringLiteral("Выбрать работающее приложение по имени или PID"));
     edit->addWidget(v.add); edit->addWidget(process); edit->addWidget(v.addFolder); edit->addWidget(v.remove);
     edit->addStretch();
-    layout->addLayout(edit);
+    toolLayout->addLayout(edit);
 
     v.list=new QListWidget(widget);
     v.list->setObjectName("appProxyList");
@@ -118,7 +123,7 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
 
     auto *actionFrame=frame("appProxyActions",widget);
     auto *actionLayout=new QVBoxLayout(actionFrame);
-    actionLayout->setContentsMargins(0,0,0,0); actionLayout->setSpacing(9);
+    actionLayout->setContentsMargins(12,10,12,10); actionLayout->setSpacing(9);
     v.status=label("appProxyState",QStringLiteral("Не подключено"),actionFrame);
     v.status->setWordWrap(true); v.status->setProperty("studioState","idle");
     actionLayout->addWidget(v.status);
@@ -132,6 +137,26 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     v.stop->setObjectName("appProxyStop");
     buttons->addWidget(v.start); buttons->addWidget(v.restart); buttons->addWidget(v.stop);
     buttons->addStretch();
+    auto *mode=new QHBoxLayout;
+    auto *label=new QLabel(QStringLiteral("Режим перехвата"),actionFrame);
+    v.engine=new QComboBox(actionFrame);
+    v.engine->setObjectName("fluxAppEngine");
+    v.engine->setAccessibleName(label->text());
+    label->setBuddy(v.engine);
+    v.engine->addItem("App-Only TUN","tun");
+    v.engine->addItem("WinDivert","windivert");
+    v.engine->setToolTip(QStringLiteral("App-Only TUN требует прав администратора. WinDivert работает без виртуального адаптера."));
+    v.sessionEngine=new QLabel(actionFrame);
+    v.sessionEngine->setWordWrap(true);
+    v.sessionEngine->setObjectName("fluxHint");
+    mode->addWidget(label);
+    mode->addWidget(v.engine);
+    mode->addWidget(v.sessionEngine,1);
+    auto *networkOptions=new QPushButton(QStringLiteral("Сеть и UDP"),actionFrame);
+    networkOptions->setObjectName("fluxNetworkOptions");
+    networkOptions->setToolTip(QStringLiteral("Настроить App-Only TUN, голос и видео"));
+    mode->addWidget(networkOptions);
+    actionLayout->addLayout(mode);
     actionLayout->addLayout(buttons);
     layout->addWidget(actionFrame);
     return v;

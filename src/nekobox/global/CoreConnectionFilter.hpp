@@ -18,7 +18,7 @@ inline QString executableToken(QString path) {
 
 inline bool isInternalProcess(const QString &process) {
     const auto token = executableToken(process);
-    return token == "xray" || token == "nekobox_core" || token == "nekoboxcore";
+    return token == "xray" || token == "fluxycore" || token == "nekobox_core" || token == "nekoboxcore";
 }
 
 // Presentation only: never change routing, counters or the core's raw log.

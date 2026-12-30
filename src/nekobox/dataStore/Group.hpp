@@ -30,6 +30,8 @@ namespace Configs
         bool enable_custom_headers = false;
         bool enable_custom_payload = false;
         bool enable_hwid = false;
+        // Empty: inherit, "off": opt out, HTTPS origin: opt in for this provider only.
+        QString hwid_scope;
         QString custom_hwid = "";
         QVariantMap custom_headers;
         QString text_payload = "";
@@ -43,6 +45,7 @@ namespace Configs
             ADD_MAP("enable_custom_headers", enable_custom_headers, boolean);
             ADD_MAP("enable_custom_payload", enable_custom_payload, boolean);
             ADD_MAP("enable_hwid", enable_hwid, boolean);
+            ADD_MAP("hwid_scope", hwid_scope, string);
             ADD_MAP("custom_hwid", custom_hwid, string);
             ADD_MAP("url", url, string);
             ADD_MAP("info", info, string);

@@ -13,6 +13,8 @@
 #include "ui_mainwindow.h"
 #include <QSemaphore>
 #include <nekobox/ui/AppTunRules.hpp>
+#include <nekobox/ui/FluxRoutes.hpp>
+#include <nekobox/ui/StudioAppProxyVisual.hpp>
 namespace Subscription {
 extern QMap<QString,QString> captured;
 extern QByteArray fixture;
@@ -44,6 +46,23 @@ int main(int argc,char **argv){
     }
     QTemporaryDir tmp;
     CHECK(tmp.isValid() && QDir::setCurrent(tmp.path()));
+    {
+        QSettings prefs(tmp.filePath("engine.ini"),QSettings::IniFormat);
+        QWidget panel;
+        const auto ui=StudioDesign::buildAppProxyPanel(&panel);
+        CHECK(FluxRoutes::useTunEngine(prefs));
+        CHECK(ui.engine->count()==2 && ui.engine->itemData(0).toString()=="tun");
+        CHECK(ui.engine->itemData(1).toString()=="windivert");
+        for (bool currentTun : {true,false}) {
+            prefs.setValue("flux/engine",ui.engine->itemData(currentTun?1:0));
+            const bool nextTun=FluxRoutes::useTunEngine(prefs);
+            CHECK(nextTun!=currentTun);
+            const QStringList paths{"C:/Apps/Test.exe"};
+            const auto restart=FluxRoutes::make(paths,prefs,currentTun);
+            CHECK(QJsonDocument::fromJson(restart.data()).object()["tun"].toBool(!currentTun)==currentTun);
+            CHECK(FluxRoutes::make(paths,prefs,nextTun).tunMode==nextTun);
+        }
+    }
     CHECK(QFileInfo(QCoreApplication::applicationFilePath()).fileName()=="LocalProbe.exe");
     using namespace Subscription;
     using namespace Configs;
@@ -78,6 +97,17 @@ int main(int argc,char **argv){
         QMainWindow win;win.setAttribute(Qt::WA_DontShowOnScreen);
         Ui::MainWindow ui;ui.setupUi(&win);CHECK(StudioDesign::applyMainWindow(&win));
         win.show();StudioDesign::navigate(&win,"servers");
+        auto nav=win.findChildren<QPushButton*>("studioNav");
+        CHECK(nav.size()==6);
+        for(auto key:QStringList{"stats","security"}){
+            int calls=0;
+            auto *target=win.findChild<QPushButton*>(key=="stats"?"fluxStats":"fluxSecurity");
+            CHECK(target);
+            auto link=QObject::connect(target,&QPushButton::clicked,&win,[&]{++calls;});
+            for(auto *b:nav)if(b->property("studioPage").toString()==key)b->click();
+            CHECK(calls==1);
+            QObject::disconnect(link);
+        }
         win.findChild<QPushButton*>("fluxChanges")->show();
         for(int width:{680,1070}){
             win.resize(width,width==680?500:610);app.processEvents();
@@ -86,9 +116,15 @@ int main(int argc,char **argv){
         Fluxy::PasteSubscription dialog(&win);dialog.setAttribute(Qt::WA_DontShowOnScreen);
         dialog.show();app.processEvents();CHECK(dialog.grab().save(qa.filePath("paste.png")));
         auto *entry=dialog.findChild<QPlainTextEdit*>("fluxPasteText");CHECK(entry && entry->toPlainText().isEmpty());
+        auto *hwid=dialog.findChild<QCheckBox*>("fluxPasteHwid");CHECK(hwid && hwid->isHidden());
+        entry->setPlainText("https://sub.example.invalid/sample");
+        CHECK(!hwid->isHidden() && !hwid->isChecked());
+        hwid->click();
         entry->setPlainText("Ссылка на подписку: "+source);
+        CHECK(!hwid->isChecked());
+        hwid->click();
         dialog.findChild<QPushButton*>("fluxPasteConfirm")->click();
-        CHECK(dialog.result()==QDialog::Accepted && dialog.input.text==source);
+        CHECK(dialog.result()==QDialog::Accepted && dialog.input.text==source && dialog.grantHwid);
         app.setStyleSheet("");
     }
     using S=Fluxy::ProfileSwitch;
@@ -126,6 +162,14 @@ int main(int argc,char **argv){
     CHECK(stream && stream->sni=="example.invalid" && stream->reality_pbk=="test-key" && stream->reality_sid=="01");
     CHECK(stream->headers.contains("X-Example"));
     CHECK(stream->path=="/ws" && stream->host=="host.invalid" && stream->utlsFingerprint=="chrome");
+    RawUpdater xhttp;
+    xhttp.update(R"({"outbounds":[{"type":"vless","server":"edge.invalid","server_port":443,"uuid":"10000000-0000-4000-8000-000000000001","transport":{"type":"xhttp","path":"/test","mode":"auto","extra":{"nested":{"setting":"value"}}}}]})");
+    CHECK(xhttp.proxies.size()==1);
+    auto xbean=xhttp.proxies.front()->bean();
+    auto xs=Configs::GetStreamSettingsConst(xbean.get());
+    CHECK(xs && xs->path=="/test" && xs->xhttp_mode=="auto");
+    const auto parsedExtra=QJsonDocument::fromJson(xs->xhttp_extra.toUtf8()).object();
+    CHECK(parsedExtra["extra"].toObject()["nested"].toObject()["setting"].toString()=="value");
     CHECK(count(R"({"outbounds":[{"protocol":"socks","settings":{"servers":[{"address":"a.invalid","port":1080,"users":[{},{"user":"a","pass":"1"},{"user":"b","pass":"2"}]},{"address":"b.invalid","port":1081}]}}]})")==3);
     CHECK(count(R"({"outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"a.invalid","port":443,"password":"test"},{"address":"b.invalid","port":443,"password":"test"}]}}]})")==2);
     CHECK(count(R"({"type":"tor","tag":"tor"})")==1);
@@ -136,6 +180,8 @@ int main(int argc,char **argv){
     CHECK(count(QByteArray("socks://127.0.0.1:10101#Test").toBase64())==1);
     auto group=ProfileManager::NewGroup();
     group->name="Previous";group->is_subscription=true;profileManager->AddGroup(group);
+    CHECK(!profileManager->AddProfileBatch({nullptr},group->id,true));
+    CHECK(group->profiles.isEmpty());
     const QString endpoint="https://api.buzzz.ink/api/sub/fixture";
     bool applied=false;
     auto update=[&](bool deny=false){
@@ -147,6 +193,23 @@ int main(int argc,char **argv){
     update();
     CHECK(applied && group->profiles.size()==1 && captured.size()==1 && captured["User-Agent"].startsWith("Fluxy/"));
     const auto ids=group->profiles;
+    // Missing database records must not turn into null matching keys or
+    // cause a partial write, even on a large incremental update.
+    auto valid=profileManager->GetProfile(ids.first());
+    CHECK(valid && !profileManager->AddProfileBatch({valid,nullptr},group->id,true));
+    CHECK(group->profiles==ids);
+    dataStore->sub_clear=false;
+    for (int id=900000;id<=901000;++id)group->profiles.append(id);
+    group->profiles.append(900000);
+    const auto unresolved=group->profiles;
+    update();
+    CHECK(applied && group->profiles==unresolved);
+    fixtureStatus=503;
+    update();
+    CHECK(!applied && group->profiles==unresolved);
+    fixtureStatus=200;
+    group->profiles=ids;
+    group->Save();
     dataStore->user_agent="Happ";
     update();
     CHECK(applied && group->profiles==ids && captured["User-Agent"]=="Happ" && !captured.contains("x-hwid"));
@@ -192,29 +255,64 @@ int main(int argc,char **argv){
     CHECK(applied && group->profiles.size()==3);
     CHECK(usageText(group->getExtra()->info).contains("Лимит устройств  3"));
     CHECK(usageText(group->getExtra()->info).contains("Осталось"));
-    auto paste=[&](QString text){
+    auto paste=[&](QString text,bool grant=false){
         auto input=parsePaste(text);CHECK(input.error.isEmpty());
         QSemaphore done;
-        groupUpdater->ImportPaste(input.text,input.remote,[](auto){},[&]{done.release();});
+        groupUpdater->ImportPaste(input.text,input.remote,[](auto){},[&]{done.release();},grant);
         CHECK(done.tryAcquire(1,10000));
     };
     const auto initial=profileManager->groups.size();
+    dataStore->sub_send_hwid=false;
+    dataStore->sub_custom_hwid_params="hwid=Test-Device,os=Windows,osversion=11,model=Desktop";
     fixtureStatus=403;
     paste(source);
-    CHECK(profileManager->groups.size()==initial);
+    CHECK(profileManager->groups.size()==initial && !captured.contains("x-hwid"));
     fixtureStatus=200;fixture=multi;
+    dataStore->sub_send_hwid=true;
     dataStore->user_agent="  Custom Client/2.0 (Windows)  ";
     paste("happ://add/"+source);
-    CHECK(profileManager->groups.size()==initial+1 && !captured.contains("x-hwid"));
+    CHECK(profileManager->groups.size()==initial+1 && captured.value("x-hwid")=="Test-Device");
     CHECK(captured["User-Agent"]=="Custom Client/2.0 (Windows)");
     const auto existing=profileManager->GetGroup(profileManager->groupsTabOrder.last());
     const auto original=existing->profiles;
-    CHECK(original.size()==3);
+    CHECK(original.size()==3 && !existing->getExtra()->enable_custom_headers);
+    dataStore->sub_send_hwid=false;
     paste(source+"#title");
     CHECK(profileManager->groups.size()==initial+1 && existing->profiles==original && !captured.contains("x-hwid"));
+    CHECK(saveSharedHwid(store,"Office-A_42"));
+    const QString other="https://sub.example.invalid/fixture";
+    paste(other,true);
+    CHECK(captured.value("x-hwid")=="Office-A_42" && captured.value("x-device-model")=="Desktop");
+    const auto scoped=profileManager->GetGroup(profileManager->groupsTabOrder.last());
+    CHECK(scoped!=existing && scoped->getExtra()->hwid_scope=="https://sub.example.invalid");
+    paste(other);
+    CHECK(captured.value("x-hwid")=="Office-A_42");
+    scoped->getExtraUnlocked()->url="https://changed.invalid/fixture";
+    paste("https://changed.invalid/fixture");
+    CHECK(!captured.contains("x-hwid"));
+    // Legacy groups from pasted links used a persistent custom-header deny.
+    {
+        auto extra=existing->getExtraUnlocked();
+        extra->enable_custom_headers=true;extra->enable_hwid=false;
+        extra->custom_headers={{"X-Example","keep"},{"X-HWID","forbidden"}};
+    }
+    dataStore->sub_send_hwid=true;
+    paste(source);
+    CHECK(!captured.contains("x-hwid") && !captured.contains("X-HWID"));
+    dataStore->sub_send_hwid=false;
+    paste(source,true);
+    CHECK(captured.value("x-hwid")=="Office-A_42" && captured.value("X-Example")=="keep");
+    CHECK(existing->profiles==original && profileManager->groups.size()==initial+2);
+    CHECK(GroupUpdater::setGroupHwid(existing,false));
+    dataStore->sub_send_hwid=true;
+    paste(source);
+    CHECK(!captured.contains("x-hwid") && !captured.contains("x-device-os"));
+    CHECK(GroupUpdater::setGroupHwid(existing,true));
+    dataStore->sub_send_hwid=false;
     requests.clear();redirects={"/next","/final"};
     paste(source);
     CHECK(requests.size()==3 && requests.last()=="https://feed.invalid/final" && existing->profiles==original);
+    CHECK(captured.value("x-hwid")=="Office-A_42");
     CHECK(captured["User-Agent"]=="Custom Client/2.0 (Windows)");
     dataStore->user_agent.clear();
     requests.clear();redirects={"https://other.invalid/new"};
@@ -232,7 +330,27 @@ int main(int argc,char **argv){
     dataStore->current_group=existing->id;
     paste("socks://127.0.0.1:20202#One");
     paste("socks://127.0.0.1:20202#One");
-    CHECK(profileManager->groups.size()==initial+2);
+    CHECK(profileManager->groups.size()==initial+3);
     CHECK(profileManager->GetGroup(profileManager->groupsTabOrder.last())->profiles.size()==1);
+    const auto removed=profileManager->GetGroup(profileManager->groupsTabOrder.last());
+    const int removedProfile=removed->profiles.first();
+    dataStore->started_id=removedProfile;
+    profileManager->DeleteGroup(removed->id);
+    CHECK(profileManager->GetGroup(removed->id)==removed);
+    dataStore->started_id=-1919;
+    profileManager->DeleteGroup(removed->id);
+    CHECK(!profileManager->GetGroup(removed->id) && !profileManager->groupsTabOrder.contains(removed->id));
+    CHECK(existing->profiles==original);
+    dataStore->sub_clear=true;
+    group->profiles.append(900000);
+    group->profiles.append(900000);
+    fixtureStatus=200;
+    fixture="socks://127.0.0.1:30303#Replacement";
+    update();
+    CHECK(applied && group->profiles.size()==1 && !group->profiles.contains(900000));
+    CHECK(profileManager->GetProfile(group->profiles.first()));
+    CHECK(!dataStore->proxyInboundEnabled());
+    *dataStore->inbound_proxy_type=2;
+    CHECK(dataStore->proxyInboundEnabled() && QString(*dataStore->inbound_proxy_type)=="mixed");
     std::_Exit(0);
 }

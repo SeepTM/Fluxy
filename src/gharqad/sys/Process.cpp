@@ -13,6 +13,7 @@
 #include <nekobox/sys/Settings.h>
 #include <nekobox/ui/mainwindow.h>
 #include <nekobox/global/LogFile.hpp>
+#include <nekobox/global/GuiUtils.hpp>
 
 
 #undef ELEVATE_METHOD
@@ -123,6 +124,7 @@ namespace Configs_sys {
         });
         connect(&process, &QProcess::stateChanged, this, [&](QProcess::ProcessState state) {
             if (state == QProcess::Running){
+                if (restartAttempts) coreRestartTimer.start();
                 if (Configs::dataStore) {
                     Configs::dataStore->core_running = true;
                 }
@@ -148,31 +150,47 @@ namespace Configs_sys {
 
                 MW_show_log(QStringLiteral("[Core] Ядро завершилось. Код %1, авария: %2")
                     .arg(process.exitCode()).arg(process.exitStatus()==QProcess::CrashExit));
+                // Snapshot before crash cleanup clears the active ID. The app
+                // controller owns its restart, including cancellation and mode.
+                const int resumeId = Configs::dataStore->app_proxy_mode
+                    ? -1 : (Configs::dataStore->started_id >= 0
+                        ? Configs::dataStore->started_id : start_profile_when_core_is_up);
+                const auto generation = ++restartGeneration;
+                start_profile_when_core_is_up = -1;
                 auto *mainWindow = GetMainWindow();
                 if (mainWindow) {
                     MW_dialog_message("ExternalProcess","FluxyCoreLost");
-                    mainWindow->profile_stop(true, true);
+                    // This signal runs on DS_cores. Queue cleanup on the same
+                    // GUI queue as CoreLost and CoreStarted, in that order.
+                    runOnUiThread([] {
+                        if (!Configs::dataStore || Configs::dataStore->prepare_exit) return;
+                        if (auto *window = GetMainWindow()) window->profile_stop(true, true);
+                    });
                 }
 
-                // Retry rate limit
-                if (coreRestartTimer.isValid()) {
-                    if (coreRestartTimer.restart() < 10 * 1000) {
-                        coreRestartTimer = QElapsedTimer();
-                        MW_show_log("[ERROR] " + QObject::tr("Core exits too frequently, stop automatic restart this profile."));
-                        this->restarting.unlock();
-                        return;
-                    }
-                } else {
-                    coreRestartTimer.start();
+                // Count uptime, excluding the delay before each launch.
+                if (coreRestartTimer.isValid() && coreRestartTimer.restart() >= 10000)
+                    restartAttempts = 0;
+                constexpr int delays[] = {200, 1500, 4000};
+                if (restartAttempts >= 3) {
+                    coreRestartTimer = QElapsedTimer();
+                    restartAttempts = 0;
+                    MW_show_log("[ERROR] " + QObject::tr("Core exits too frequently, stop automatic restart this profile."));
+                    this->restarting.unlock();
+                    return;
                 }
+                const int delay = delays[restartAttempts++];
 
                 // Restart
-                start_profile_when_core_is_up = Configs::dataStore
-                    ? Configs::dataStore->started_id
-                    : -1;
+                start_profile_when_core_is_up = Configs::dataStore && !Configs::dataStore->prepare_exit
+                    ? resumeId : -1;
                 MW_show_log("[Warn] " + QObject::tr("Restarting the core ..."));
                 this->restarting.unlock();
-                setTimeout([=,this] { Restart(); }, this, 200);
+                setTimeout([this,generation] {
+                    if (generation == restartGeneration && Configs::dataStore &&
+                        !Configs::dataStore->prepare_exit && process.state() == QProcess::NotRunning)
+                        Restart();
+                }, this, delay);
             }
         });
     }
@@ -182,6 +200,7 @@ namespace Configs_sys {
             core_pre_start();
         }
         if (started) return;
+        ++restartGeneration;
         core_readiness_tail.clear();
         started = true;
         QStringList list = QProcessEnvironment::systemEnvironment().toStringList();

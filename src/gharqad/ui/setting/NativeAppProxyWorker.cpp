@@ -211,7 +211,7 @@ struct Selection {
         return i>=0 ? p.left(i) : QString();
     }
     bool pathIsSelected(const QString &p) const {
-        if(p.isEmpty() || p==ownExe || p==ownDir+"/nekobox_core.exe" ||
+        if(p.isEmpty() || p==ownExe || p==ownDir+"/fluxycore.exe" || p==ownDir+"/nekobox_core.exe" ||
            p==ownDir+"/nekobox.exe" || p==ownDir+"/appproxybroker.exe") return false;
         // Never intercept system executables even if a broad ancestor was supplied.
         if(!windowsDir.isEmpty() && (p==windowsDir || isBelow(p,windowsDir))) return false;
@@ -264,7 +264,7 @@ struct Selection {
                 }
                 if(!dirs.contains(p)) dirs.push_back(p);
             } else if(fi.isFile() && fi.suffix().compare("exe",Qt::CaseInsensitive)==0) {
-                if(p==ownExe || p==ownDir+"/nekobox_core.exe" || p==ownDir+"/nekobox.exe" ||
+                if(p==ownExe || p==ownDir+"/fluxycore.exe" || p==ownDir+"/nekobox_core.exe" || p==ownDir+"/nekobox.exe" ||
                    p==ownDir+"/appproxybroker.exe" ||
                    (!windowsDir.isEmpty() && isBelow(p,windowsDir))) {
                     error=QStringLiteral("The proxy engine or Windows system executable cannot be selected."); return false;
@@ -517,7 +517,7 @@ bool correctSocksOwner(const Selection &selection,uint16_t port=SocksPort,bool a
         if(x.dwLocalAddr!=0 && x.dwLocalAddr!=htonl(INADDR_LOOPBACK))continue;
         if(!x.dwOwningPid)return false;
         if(verified!=x.dwOwningPid){
-            if(imagePath(x.dwOwningPid)!=selection.ownDir+"/nekobox_core.exe")return false;
+            if(imagePath(x.dwOwningPid)!=selection.ownDir+"/fluxycore.exe")return false;
             verified=x.dwOwningPid;
         }
         found.insert(p);
@@ -1110,6 +1110,7 @@ int selfTest(const QString &dir){
     check(s.pathIsSelected("c:/games/app/bin/client.exe"));
     check(!s.pathIsSelected("c:/games/application/bin/client.exe"));
     check(!s.pathIsSelected("c:/apps/nekobox/nekobox_core.exe"));
+    check(!s.pathIsSelected("c:/apps/nekobox/fluxycore.exe"));
     check(!s.pathIsSelected("c:/windows/system32/svchost.exe"));
     Tuple t;const unsigned char a[]={1,2,3,4};t.remote=ip4(a);t.remotePort=443;
     const std::vector<unsigned char> expected{5,1,0,1,1,2,3,4,1,187};

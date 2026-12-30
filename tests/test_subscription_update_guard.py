@@ -50,6 +50,7 @@ preamble = r'''
 #define SKIP_JS_UPDATER
 #define emit
 struct QString : std::string {
+  static QString number(int n) { return std::to_string(n); }
   using std::string::string;
   QString(const std::string& value) : std::string(value) {}
   QString trimmed() const { return *this; } // Fixtures contain no whitespace.
@@ -60,7 +61,7 @@ using QByteArray = std::string;
 template<class K, class V> using QMap = std::map<K, V>;
 using Info = std::function<QString(bool*, bool*, const QString&)>;
 namespace Configs {
-struct GroupExtra { QString url = "https://example.invalid/sub"; int id = 1; };
+struct GroupExtra { QString url = "https://example.invalid/sub"; int id = 1; bool enable_custom_headers=false, enable_hwid=true; };
 struct Group {
   bool is_subscription = true;
   int id = 1;
@@ -70,6 +71,7 @@ struct Group {
   auto getExtraUnlocked() { return extra; }
 };
 struct ProfileManager {
+  void DeleteGroup(int id) { if(current && current->id==id)current.reset(); }
   std::shared_ptr<Group> current;
   auto CurrentGroup() { return current; }
   static auto NewGroup() { return std::make_shared<Group>(); }
@@ -82,7 +84,8 @@ int chooserCalls = 0;
 QString chooseUpdateGroup(bool* ok, bool*, const QString&) {
   ++chooserCalls; *ok = false; return "";
 }
-void MW_dialog_message(const char*, const char*) {}
+struct QUrl { explicit QUrl(const QString&) {} QString host() const {return "example.invalid";} };
+void MW_dialog_message(const char*, const QString&) {}
 std::deque<std::function<void()>> workerQueue;
 std::deque<std::function<void()>> guiQueue;
 std::mutex guiMutex;
@@ -115,8 +118,8 @@ struct GroupUpdater {
   bool returnEarly = false;
   using PreFinish = std::function<void(std::shared_ptr<Configs::Group>)>;
   void AsyncUpdateGroup(std::shared_ptr<Configs::Group> group, PreFinish preFinish,
-      const Info& info, std::function<void()> finish,
-      std::function<std::shared_ptr<const Configs::GroupExtra>(std::shared_ptr<const Configs::GroupExtra>)>) {
+      const Info& info, std::function<void()> finish = {},
+      std::function<std::shared_ptr<const Configs::GroupExtra>(std::shared_ptr<const Configs::GroupExtra>)> = {}) {
     ++menuRequests;
     // Stub only group/header/payload preparation. Execute actual AsyncUpdate below.
     AsyncUpdate(preFinish, group->extra->url, info, group->id, finish);
@@ -194,7 +197,17 @@ int main() {
   reset(); Configs::manager.current = a;
   mainWindow.on_menu_update_subscription_triggered();
   GroupItem item{b}; item.on_update_sub_clicked(); item.on_update_sub_clicked();
-  check("Settings handler bypasses menu guard twice", workerQueue.size() == 3 && u.menuRequests == 1);
+  check("Settings respects a pending menu update", workerQueue.size() == 1 && u.menuRequests == 1);
+  finishWorker(); processGuiQueue();
+  item.on_update_sub_clicked(); item.on_update_sub_clicked();
+  mainWindow.on_menu_update_subscription_triggered();
+  check("Settings excludes duplicate and menu requests", workerQueue.size() == 1 && u.menuRequests == 2);
+  finishWorker(); processGuiQueue();
+  check("Settings releases the shared guard", !mw_sub_updating);
+  Configs::manager.current.reset();
+  mainWindow.on_menu_update_subscription_triggered();
+  check("Missing group is ignored", workerQueue.empty() && !mw_sub_updating);
+  Configs::manager.current = a;
   reset();
   { MainWindow temporaryWindow; temporaryWindow.on_menu_update_subscription_triggered(); }
   finishWorker(); processGuiQueue();

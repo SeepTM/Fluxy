@@ -31,10 +31,10 @@ static QStringList AutoRun_Arguments() {
 #include <QCryptographicHash>
 QString Windows_GenAutoRunString();
 
-static QString startupEntry() {
+static QString startupEntry(QString prefix="Fluxy-") {
     // Independent portable copies must not overwrite NekoBox or each other.
     const auto command=Windows_GenAutoRunString().toCaseFolded().toUtf8();
-    return "ShowyBox-"+QCryptographicHash::hash(command,QCryptographicHash::Sha256).toHex().left(16);
+    return prefix+QCryptographicHash::hash(command,QCryptographicHash::Sha256).toHex().left(16);
 }
 
 static QString Windows_QuoteArgument(const QString &argument) {
@@ -80,6 +80,9 @@ void AutoRun_SetEnabled(bool enable) {
     settings.sync();
     if(settings.status()==QSettings::NoError && settings.value(legacy).toString()==command)
         settings.remove(legacy);
+    const auto previous=startupEntry("ShowyBox-");
+    if(settings.status()==QSettings::NoError && settings.value(previous).toString()==command)
+        settings.remove(previous);
     settings.sync();
 }
 
@@ -91,7 +94,8 @@ bool AutoRun_IsEnabled() {
     QString name = fInfo.baseName();
 
     const auto command=Windows_GenAutoRunString();
-    return settings.value(startupEntry()).toString()==command || settings.value(name).toString()==command;
+    return settings.value(startupEntry()).toString()==command || settings.value(name).toString()==command ||
+           settings.value(startupEntry("ShowyBox-")).toString()==command;
 }
 
 #endif

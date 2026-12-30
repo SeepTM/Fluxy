@@ -134,6 +134,11 @@ inline QIcon navigationIcon(const QString &key) {
         for(int x:{2,11})for(int y:{2,11})p.drawRoundedRect(QRectF(x,y,6.6,6.6),1.2,1.2);
     } else if(key=="servers") {
         for(int y:{2,11}){p.drawRoundedRect(QRectF(2,y,16,6.5),1.6,1.6);p.drawPoint(5,y+3);p.drawPoint(15,y+3);}
+    } else if(key=="security") {
+        p.drawPolygon(QPolygonF{{10,2},{18,5},{17,13},{10,19},{3,13},{2,5}});
+        p.drawPolyline(QPolygonF{{6,10},{9,13},{14,7}});
+    } else if(key=="stats") {
+        for(int i=0;i<3;i++)p.drawRoundedRect(QRectF(2+i*6,12-i*5,4,6+i*5),1,1);
     } else if(key=="routes") {
         for(int sign:{1,-1}){
             p.save();p.translate(10,0);p.scale(sign,1);
@@ -359,6 +364,10 @@ private:
     }
 };
 inline void navigate(QMainWindow *window,const QString &page) {
+    if(page=="stats"||page=="security"){
+        if(auto *button=window->findChild<QPushButton*>(page=="stats"?"fluxStats":"fluxSecurity"))button->click();
+        return;
+    }
     auto *stack=window->findChild<QStackedWidget*>("studioPages");
     if(!stack) return;
     auto *home=stack->findChild<QWidget*>("studioDashboard");
@@ -399,8 +408,11 @@ inline void navigate(QMainWindow *window,const QString &page) {
         }
         if(title) title->setText(serverPage?QStringLiteral("Серверы"):page=="apps"?QStringLiteral("Приложения"):page=="routes"?QStringLiteral("Маршруты"):QStringLiteral("Журнал"));
         if(subtitle){
-            subtitle->setVisible(page=="apps");
-            subtitle->setText(QStringLiteral("Выберите программы, которые будут работать через прокси. Для подключения нужны права администратора."));
+            subtitle->show();
+            subtitle->setText(serverPage?QStringLiteral("Добавьте подписку или выберите сервер для подключения."):
+                page=="apps"?QStringLiteral("Выберите программы для прокси. Для подключения нужны права администратора."):
+                page=="routes"?QStringLiteral("Задайте, какие адреса открывать напрямую, через прокси или блокировать."):
+                QStringLiteral("События клиента, активные соединения и расход трафика."));
         }
     }
     const auto nav=window->findChildren<QPushButton*>();
@@ -486,8 +498,13 @@ inline bool applyMainWindow(QMainWindow *window) {
     addNav("home",QStringLiteral("Главная"));
     addNav("servers",QStringLiteral("Серверы"));
     addNav("apps",QStringLiteral("Приложения"));
+#ifdef Q_OS_WIN
+    addNav("stats",QStringLiteral("Статистика"));
+    addNav("security",QStringLiteral("Безопасность"));
+#else
     addNav("routes",QStringLiteral("Маршруты"));
     addNav("logs",QStringLiteral("Журнал"));
+#endif
     addNav("settings",QStringLiteral("Настройки"));
     side->addStretch(1);
     sidebar->setFixedWidth(194);body->addWidget(sidebar,0);
@@ -649,7 +666,7 @@ inline bool applyMainWindow(QMainWindow *window) {
     subtitle->setWordWrap(true);work->addWidget(subtitle);
 
     auto *filters=frame("studioServerFilters",workspace);
-    auto *filterLayout=new QVBoxLayout(filters);filterLayout->setContentsMargins(0,0,0,0);filterLayout->setSpacing(9);
+    auto *filterLayout=new QVBoxLayout(filters);filterLayout->setContentsMargins(12,11,12,11);filterLayout->setSpacing(9);
     auto *actions=new QHBoxLayout();actions->setSpacing(7);
     auto *add=new QPushButton(QStringLiteral("Вставить ссылку"),filters);
     add->setObjectName("fluxPasteLink");
@@ -682,7 +699,7 @@ inline bool applyMainWindow(QMainWindow *window) {
     // Keep the original tabs and their signal handlers. The journal only exposes
     // its three views here. Apps and routes have dedicated sidebar entries.
     auto *views=frame("studioLogViews",workspace);
-    auto *viewLayout=new QHBoxLayout(views);viewLayout->setContentsMargins(0,0,0,0);
+    auto *viewLayout=new QHBoxLayout(views);viewLayout->setContentsMargins(7,6,7,6);
     auto *stats=central->findChild<QTabWidget*>("stats_widget");
     if(auto *servers=central->findChild<QTabWidget*>("tabWidget")){
         servers->tabBar()->setDrawBase(false);
@@ -731,13 +748,17 @@ inline bool applyMainWindow(QMainWindow *window) {
     settingsLayout->addLayout(quick);
 #ifdef Q_OS_WIN
     auto *startup=new QCheckBox(QStringLiteral("Запускать Fluxy при входе в Windows"),settings);
-    startup->setObjectName("studioLogin");settingsLayout->addWidget(startup);
+    auto *behaviour=frame("fluxOptionCard",settings);auto *launchLayout=new QVBoxLayout(behaviour);
+    launchLayout->setContentsMargins(16,14,16,14);launchLayout->setSpacing(4);
+    launchLayout->addWidget(label("studioSection",QStringLiteral("Запуск и окно"),behaviour));
+    settingsLayout->addWidget(behaviour);
+    startup->setObjectName("studioLogin");launchLayout->addWidget(startup);
     auto *automatic=new QCheckBox(QStringLiteral("Подключать приложения при запуске Fluxy"),settings);
     automatic->setObjectName("studioAutoApps");
     automatic->setToolTip(QStringLiteral("При включении выберите сервер. Windows может запросить права администратора."));
-    settingsLayout->addWidget(automatic);
-    auto *quiet=new QCheckBox("Запускать в трее без открытия окна",settings);quiet->setObjectName("fluxQuiet");settingsLayout->addWidget(quiet);
-    auto *minimize=new QCheckBox("При сворачивании убирать окно в трей",settings);minimize->setObjectName("fluxMinimize");settingsLayout->addWidget(minimize);
+    launchLayout->addWidget(automatic);
+    auto *quiet=new QCheckBox("Запускать в трее без открытия окна",settings);quiet->setObjectName("fluxQuiet");launchLayout->addWidget(quiet);
+    auto *minimize=new QCheckBox("При сворачивании убирать окно в трей",settings);minimize->setObjectName("fluxMinimize");launchLayout->addWidget(minimize);
     auto *diagnose=new QPushButton("Проверить подключение и подготовить отчёт",settings);diagnose->setObjectName("fluxDiagnose");
     diagnose->setToolTip("Проверить DNS, локальный SOCKS5 и текущий сервер. Отчёт остаётся на компьютере.");settingsLayout->addWidget(diagnose);
     settingsLayout->setSpacing(7);
@@ -754,8 +775,18 @@ inline bool applyMainWindow(QMainWindow *window) {
     pet->addItems(Fluxy::petLabels());pet->hide();
     auto *petsButton=new QPushButton("Питомцы",settingsCard);petsButton->setObjectName("fluxPets");appearance->addWidget(petsButton);
     advanced->addLayout(appearance);
-    auto *extras=new QPushButton("Оформление и запуск",settingsCard);extras->setObjectName("fluxOptions");advanced->addWidget(extras);
+    auto *extras=new QPushButton("Приложения, сеть и оформление",settingsCard);extras->setObjectName("fluxOptions");advanced->addWidget(extras);
     auto *extraTools=new QPushButton("Диагностика, обновления и копии",settingsCard);extraTools->setObjectName("fluxTools");advanced->addWidget(extraTools);
+#ifdef Q_OS_WIN
+    auto *security=new QPushButton(settingsCard);security->setObjectName("fluxSecurity");security->hide();
+    auto *links=new QHBoxLayout;
+    for(auto key:QStringList{"routes","logs"}){
+        auto *link=new QPushButton(key=="routes"?"Маршруты":"Журнал",settingsCard);
+        links->addWidget(link);
+        QObject::connect(link,&QPushButton::clicked,window,[window,key]{navigate(window,key);});
+    }
+    advanced->addLayout(links);
+#endif
     auto *accent=new QCheckBox(QStringLiteral("Акцент Windows"),settingsCard);
     accent->setObjectName("studioAccentToggle");accent->setToolTip(QStringLiteral("Использовать системный цвет Windows"));advanced->addWidget(accent);
     auto *classic=new QCheckBox(QStringLiteral("Показать классическую строку меню"),settingsCard);

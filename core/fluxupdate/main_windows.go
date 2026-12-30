@@ -31,7 +31,7 @@ func allowed(name string) bool {
 	dir, file, sub := strings.Cut(name, "/")
 	if !sub {
 		switch name {
-		case "Fluxy.exe", "FluxyUpdate.exe", "nekobox_core.exe", "xray.exe", "WinDivert64.sys", "NOTICE.md", "START-HERE.txt", "LICENSE-GPL3.txt", "LICENSE-WinDivert.txt", "srslist.json":
+		case "Fluxy.exe", "FluxyUpdate.exe", "FluxyCore.exe", "xray.exe", "WinDivert64.sys", "NOTICE.md", "START-HERE.txt", "LICENSE-GPL3.txt", "LICENSE-WinDivert.txt", "srslist.json":
 			return true
 		}
 		return strings.HasSuffix(name, ".dll")
@@ -84,6 +84,9 @@ func unpack(archive, digest, stage string) ([]string, error) {
 			continue
 		}
 		name, prefix := strings.CutPrefix(entry.Name, "Fluxy/")
+		if name == "nekobox_core.exe" {
+			name = "FluxyCore.exe"
+		}
 		key := strings.ToLower(name)
 		if !prefix || !entry.Mode().IsRegular() || !allowed(name) || seen[key] || entry.UncompressedSize64 > left || len(names) >= 4096 {
 			return nil, fmt.Errorf("неподдерживаемая структура архива")
@@ -103,7 +106,7 @@ func unpack(archive, digest, stage string) ([]string, error) {
 			names = append(names, name)
 		}
 	}
-	for _, key := range []string{"fluxy.exe", "fluxyupdate.exe", "nekobox_core.exe", "xray.exe", "platforms/qwindows.dll", "qt6core.dll", "windivert.dll", "windivert64.sys"} {
+	for _, key := range []string{"fluxy.exe", "fluxyupdate.exe", "fluxycore.exe", "xray.exe", "platforms/qwindows.dll", "qt6core.dll", "windivert.dll", "windivert64.sys"} {
 		if !seen[key] {
 			return nil, fmt.Errorf("в архиве отсутствует %s", key)
 		}

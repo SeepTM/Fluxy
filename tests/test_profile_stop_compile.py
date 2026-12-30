@@ -29,7 +29,9 @@ def read_function():
         )
     else:
         source = (REPO / SOURCE_PATH).read_text(encoding="utf-8")
-    start = "void MainWindow::profile_stop(bool crash, bool block, bool manual) {"
+    start = "void MainWindow::profile_stop(bool crash, bool block, bool manual, bool disableSystemProxy) {"
+    if REF and start not in source:
+        start = "void MainWindow::profile_stop(bool crash, bool block, bool manual) {"
     if source.count(start) != 1:
         raise AssertionError("profile_stop signature/extraction seam changed")
     # The function's closing brace is at column zero, unlike its nested scopes.

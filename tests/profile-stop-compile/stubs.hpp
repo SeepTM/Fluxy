@@ -56,8 +56,8 @@ struct QMessageBox {
 // Function templates with lambda parameters must have visible definitions.
 template <class... Args> void connect(Args &&...) {}
 struct MessageBoxTimer {
-    MessageBoxTimer(MainWindow *, QMessageBox *, int);
-    void cancel();
+    static void schedule(QMessageBox *, int);
+    static void cancel(QMessageBox *);
 };
 
 namespace Stats {
@@ -75,6 +75,8 @@ extern ConnectionLister *connection_lister;
 namespace Configs {
 struct ProfileManager { Profile *GetProfile(int); };
 struct DataStore {
+    int started_id;
+    bool spmode_system_proxy;
     bool need_keep_vpn_off;
     void UpdateStartedId(int);
 };
@@ -105,4 +107,6 @@ struct MainWindow {
     void refresh_status();
     void refresh_proxy_list_impl_refresh_data(int, bool);
     void profile_stop(bool crash, bool block, bool manual);
+    void profile_stop(bool crash, bool block, bool manual, bool disableSystemProxy);
+    bool set_spmode_system_proxy(bool enable, bool save);
 };

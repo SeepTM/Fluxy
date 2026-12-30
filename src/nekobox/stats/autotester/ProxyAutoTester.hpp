@@ -30,6 +30,7 @@ namespace Stats {
         void Start();
         void Stop();
         void Reset();
+        void ResetActiveHealth();
 
         // Testing methods
         void RunTestCycle();
@@ -88,6 +89,9 @@ namespace Stats {
         QMap<int, int> failureCount;
         int currentTestOffset;
         int activeProxyFailureCount;
+        bool healthCheckInFlight = false;
+        int failingTunId = -1;
+        qint64 tunFailureSince = 0;
         bool isTestingInProgress;
         std::atomic<quint64> runGeneration{0};
         qint64 lastLogTime;

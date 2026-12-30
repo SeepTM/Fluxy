@@ -1,0 +1,124 @@
+#include <QtCore>
+#include <cassert>
+#include <nekobox/ui/ConnectionWatch.hpp>
+namespace Configs {
+struct Data {bool prepare_exit=false,core_running=false,spmode_vpn=false; int started_id=-1919;};
+Data store; Data *dataStore=&store;
+struct Profile{bool chain_link=false;int gid=1,latencyInt=100;bool IsFullConfig(){return false;}};
+struct Group{bool archive=false;QList<int> profiles{42,7};};
+struct Manager {
+  Profile a,b{false,1,1};Group g;std::map<int,Group*> groups{{1,&g}};
+  Profile *GetProfile(int i){return i==42?&a:&b;} Group *GetGroup(int){return &g;}
+  Manager settings(){return *this;} QVariant value(const char*,bool){return true;}
+} manager;
+auto profileManager=&manager,windowSettings=&manager;
+}
+struct Prefs { QVariant value(QString name,QVariant d={}) {return name=="flux/backup"?QVariant(7):d;} };
+Prefs fluxPrefs(){return {};}
+void MW_show_log(QString){}
+bool runningProgram(QString){return false;}
+struct AppProxyPanel : QObject {
+ int serverScore(int,int ms){return ms;}
+ struct Guard { bool hasTunnel(){return true;} int seal(){++sealed;return 0;} int sealed=0; };
+ std::unique_ptr<Guard> tunGuard;
+ enum Phase {Idle,Active,Guarded,Stopping,Starting,Switching} state=Active;
+ bool manualStop=false,restoringCore=false,readyCore=true,sessionTunMode=true,recoveryTunMode=false,wasSleeping=false,resumed=false,seenTrigger=false,restartPending=false,cancelStarting=false;
+ int lastServer=42,pendingServer=-1,retryTicks=0,retries=0,testTicks=0,started=-1,starts=0;
+ bool pinned=false;
+ AppProxyPanel *window=this,*status=this;
+ struct Change{int cancel(){return 0;}} change;
+ Fluxy::ConnectionWatch watch;
+ int probes=0,lost=0,restored=0;
+ void fluxTest(){
+  using Notice=Fluxy::ConnectionWatch::Notice;
+  auto token=watch.begin();
+  assert(token && !watch.begin());
+  auto notice=watch.finish(*token,++probes%5==0);
+  assert(notice);
+  lost+=*notice==Notice::Lost;
+  restored+=*notice==Notice::Restored;
+ }
+ void advanceSwitch(int){}void collect(){}QStringList selection(){return {};}
+ void setText(QString){}void setPhase(Phase p,QString){state=p;}
+ bool busy(){return state!=Idle;}
+ void beginStart(int id,bool){starts++;requestedProfile=started=id;pinned=restoringCore&&recoveryTunMode;sessionTunMode=pinned;state=Starting;}
+ void finishSession(QString,bool stop){stopped=stop;scheduleRecovery();wasActive=false;state=Idle;sessionTunMode=false;}
+ void backendStopped(){state=Guarded;}
+ void signalStop(bool,QString={}){finishSession({},false);}
+ QElapsedTimer elapsed; bool awaitingStart=false, wasActive=true, stopped=false; int requestedProfile=7; void startupFinished(bool); void coreReady();void coreLost();void scheduleRecovery();void requestStop();void smartTick();void startConfigured(int);
+};
+// @controller@
+void AppProxyPanel::coreReady(){readyCore=true;}
+int main(){
+ for(bool tun:{true,false})for(int scenario=0;scenario<6;scenario++){
+  Configs::store={};Configs::manager.g.archive=false;
+  AppProxyPanel p;p.sessionTunMode=tun;p.coreLost();
+  assert(p.pendingServer==42);
+  p.smartTick();assert(!p.starts);
+  if(scenario==1)p.requestStop();
+  if(scenario==2)Configs::store.prepare_exit=true;
+  if(scenario==3)Configs::manager.g.archive=true;
+  if(scenario==4)for(int i=0;i<16;++i)p.smartTick();
+  if(scenario==5)Configs::store.started_id=99;
+  Configs::store.core_running=true;p.coreReady();
+  for(int i=0;i<5;++i)p.smartTick();
+  if(!scenario){assert(p.started==42&&p.starts==1&&p.pinned==tun);}
+  else assert(!p.starts);
+ }
+ for(int scenario=0;scenario<5;scenario++){
+  Configs::store={};Configs::store.core_running=true;
+  AppProxyPanel p;p.state=p.Starting;p.awaitingStart=true;
+  if(scenario==0){
+   p.requestStop();
+   assert(p.cancelStarting && p.awaitingStart && p.state==p.Starting);
+   p.startupFinished(true);
+   assert(p.stopped && !p.awaitingStart && p.state==p.Idle && p.pendingServer<0);
+  }else if(scenario==1){
+   Configs::store.started_id=42;p.startupFinished(false);
+   assert(p.state==p.Active && p.requestedProfile==42 && !p.stopped);
+  }else{
+   if(scenario==2)p.startupFinished(false);
+   else{
+    p.coreLost();p.coreReady();p.smartTick();
+    assert(p.starts==0);
+    if(scenario==4)p.requestStop();
+    p.startupFinished(false);
+   }
+   p.smartTick();
+   if(scenario==4)assert(!p.starts);
+   else {
+    assert(p.starts==1 && p.started==42 && p.pinned);
+    p.startupFinished(false);p.smartTick();assert(p.starts==1);
+   }
+  }
+ }
+ Configs::store={};Configs::store.core_running=true;Configs::store.started_id=42;
+ AppProxyPanel stable;
+ stable.retries=1;
+ for(int i=0;i<90*24*60*30;++i)stable.smartTick();
+ assert(stable.probes==129600 && stable.lost==25920 && stable.restored==25920);
+ assert(stable.state==stable.Active && !stable.starts && !stable.retries && stable.pendingServer<0);
+ stable.scheduleRecovery();
+ assert(stable.pendingServer==7);
+ for(int cycle=0;cycle<1000;++cycle){
+  AppProxyPanel p;
+  p.tunGuard=std::make_unique<AppProxyPanel::Guard>();
+  Configs::store={};
+  for(int crash=0;crash<3;++crash){
+   Configs::store.core_running=false;
+   p.coreLost();
+   assert(p.pendingServer==42 && p.tunGuard && p.tunGuard->sealed==crash+1);
+   Configs::store.core_running=true;p.coreReady();
+   if(crash){
+    p.smartTick();assert(p.starts==crash);
+    p.startupFinished(false);
+   }
+   p.smartTick();
+   assert(p.starts==crash+1 && p.started==42 && p.pinned);
+   p.awaitingStart=true;
+  }
+  p.requestStop();p.startupFinished(false);p.smartTick();
+  assert(p.starts==3 && p.pendingServer<0 && p.state==p.Idle && !p.tunGuard);
+ }
+ printf("17 scenarios, 90 simulated days, 25920 outages and 1000 crash bursts passed\n");
+}

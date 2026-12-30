@@ -60,9 +60,10 @@ namespace Subscription {
     class GroupUpdater : public QObject {
         Q_OBJECT
     public:
+        static bool setGroupHwid(const std::shared_ptr<Configs::Group> &group, bool enabled);
         void ImportPaste(const QString &text, bool remote,
             const std::function<void(std::shared_ptr<Configs::Group>)> &after,
-            const std::function<void()> &finish);
+            const std::function<void()> &finish, bool grantHwid = false);
         void AsyncUpdateGroup(
             std::shared_ptr<Configs::Group> group,
             const std::function<void(std::shared_ptr<Configs::Group>)> PreFinishJob,
@@ -91,7 +92,7 @@ namespace Subscription {
             bool _auto_name = false,
             const QMap<QString, QString> &headers = {},
             const QByteArray & array = {},
-            bool no_hwid = false
+            bool no_hwid = false, bool grantHwid = false
         );
 
     signals:

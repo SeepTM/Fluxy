@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 
-project(nekobox VERSION 5.11.28.19)
+project(nekobox VERSION 5.11.28.21)
 
 option(GENERATE_VERSION_AND_CHANGELOG "Generate only changelog and version" OFF)
 
@@ -655,5 +655,5 @@ endif()
 endif()
 
 if(WIN32)
-  target_link_libraries(nekobox PRIVATE ws2_32 iphlpapi)
+  target_link_libraries(nekobox PRIVATE ws2_32 iphlpapi fwpuclnt)
 endif()

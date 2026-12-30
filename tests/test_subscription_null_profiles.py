@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Offline source-linked checks for null old profiles in subscription updating.
 
-Python 3 and a GCC/Clang C++20 compiler are required. Compiles the unchanged
-production Update, AddProxy, key comparator, AddProfileBatch, BatchDeleteProfiles,
+Python 3 and a GCC/Clang C++20 compiler are required. Compiles the production
+update reconciliation, AddProxy, key comparator, AddProfileBatch, BatchDeleteProfiles,
 Group::RemoveProfile and Group::HasProfile with synthetic boundary adapters.
 No real application, user profile, database, network, or VPN is opened.
 """
@@ -54,10 +54,27 @@ class SubscriptionNullProfiles(unittest.TestCase):
         updater = read("src/gharqad/configs/sub/GroupUpdater.cpp")
         database = read("src/gharqad/dataStore/Database.cpp")
         group = read("src/gharqad/dataStore/Group.cpp")
+        # The HTTP transport and new-group paste path are covered by LocalProbe.
+        # Only reconcile an existing group against an in-memory response here.
         extracted = "namespace Subscription {\n" + section(updater,
-            "bool RawUpdater::AddProxy(", "void GroupUpdater::AsyncUpdateGroup(") + section(updater,
-            "void GroupUpdater::Update(", "\n} // namespace Subscription") + "\n}\nnamespace Configs {\n"
-        extracted += section(database, "bool ProfileManager::AddProfileBatch(",
+            "bool RawUpdater::AddProxy(", "static QMutex importMutex;")
+        extracted += section(updater, "static void removeExactDuplicates(", "bool GroupUpdater::setGroupHwid(")
+        extracted += section(updater, "void GroupUpdater::Update(", "\n  QMutexLocker lock(&importMutex);")
+        extracted += """
+  auto response=NetworkRequestHelper::HttpGet(_str,false,headers,array);
+  if(!response.error.isEmpty())return;
+  auto group=Configs::profileManager->GetGroup(_sub_gid);
+  auto rawUpdater=std::make_unique<RawUpdater>();
+  rawUpdater->gid_add_to=_sub_gid;
+  QString content=response.data, pendingTitle, sub_user_info, permissionHint;
+  bool asURL=true;
+"""
+        extracted += section(updater, "  bool sub_clear = Configs::dataStore->sub_clear;",
+                             "  // A pasted subscription becomes persistent")
+        extracted += section(updater, "  if (group != nullptr) {\n    if(Configs::profileManager->GetGroup(_sub_gid)!=group",
+                             '    QJsonObject result{{"id",group->id}')
+        extracted += '    MW_dialog_message("SubUpdater","finish-dingyue");\n  }\n}\n}\nnamespace Configs {\n'
+        extracted += section(database, "bool ProfileManager::AddProfileBatch(\n    const QList<std::shared_ptr<ProxyEntity>> &ents, int gid)",
                              "bool ProfileManager::ReplaceProfile(")
         extracted += section(database, "void ProfileManager::BatchDeleteProfiles(",
                              "void ProfileManager::unlock()")
@@ -66,6 +83,7 @@ class SubscriptionNullProfiles(unittest.TestCase):
         extracted += "\n}\n"
         (temporary / "production.inc").write_text(extracted, encoding="utf-8")
         comparator = read("src/gharqad/dataStore/ProfileFilter.cpp")
+        comparator = comparator.replace('#include <nekobox/configs/proxy/ChainBean.hpp>', '')
         (temporary / "ProfileFilter.cpp").write_text(comparator, encoding="utf-8")
         cls.binary = temporary / "regression"
         command = shlex.split(os.environ.get("CXX", "g++")) + [

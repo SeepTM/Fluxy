@@ -1,6 +1,7 @@
 
 
 #include <nekobox/api/RPC.h>
+#include <nekobox/ui/CoreHeartbeat.hpp>
 #include <nekobox/dataStore/Configs.hpp>
 #include <QDebug>
 #include <optional>
@@ -174,6 +175,7 @@ try{                                                                            
         CHANNEL(QueryStats, QueryStatsResp)
 
         if(status.isOk()) {
+            ++Fluxy::statsReplies;
             return reply;
         } else {
             return std::nullopt;

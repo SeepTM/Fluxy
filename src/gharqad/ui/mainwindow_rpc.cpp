@@ -6,6 +6,7 @@
 #include <nekobox/ui/mainwindow.h>
 #ifdef Q_OS_WIN
 #include <nekobox/ui/setting/AppProxyPanel.h>
+#include <nekobox/ui/FluxyMotion.hpp>
 #endif
 #include <nekobox/dataStore/Database.hpp>
 #include <nekobox/configs/ConfigBuilder.hpp>
@@ -25,6 +26,8 @@
 #include <QStringList>
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QProgressDialog>
+#include <QElapsedTimer>
 #include <QThread>
 
 
@@ -347,8 +350,10 @@ int MainWindow::runningId() {
 }
 
 void MainWindow::setRunning(const std::shared_ptr<Configs::ProxyEntity> &next) {
+    if (proxyAutoTester) proxyAutoTester->ResetActiveHealth();
     QMutexLocker lock(&runningMutex);
     running = next;
+    connectionWatch.reset();
 }
 
 void MainWindow::fluxTest(){url_test_current();}
@@ -356,10 +361,12 @@ void MainWindow::url_test_current() {
     // Snapshot the id here, on the UI thread. The result handler below is posted
     // through runOnUiThread and runs after the core RPC returns; by then the
     // profile may have been stopped or swapped, so it must not touch `running`.
-    const int testId = runningId();
-    if (testId < 0) {
-        return;
-    }
+    QMutexLocker lock(&runningMutex);
+    if (!running || Configs::dataStore->prepare_exit) return;
+    const int testId = running->id;
+    const auto token = connectionWatch.begin();
+    if (!token) return;
+    lock.unlock();
 
     last_test_time = QDateTime::currentSecsSinceEpoch();
     ui->label_running->setText(tr("Testing"));
@@ -371,31 +378,41 @@ void MainWindow::url_test_current() {
     runOnNewThread([=,this] {
         libcore::TestReq req;
         req.test_current = (true);
+        req.test_timeout_ms = Configs::dataStore->url_test_timeout_ms;
         if (useProxyTag) req.outbound_tags.push_back("proxy");
         req.url = (Configs::dataStore->test_latency_url.toStdString());
 
-        bool rpcOK;
+        bool rpcOK = false;
         auto result = defaultClient->Test(&rpcOK, req);
-        if (!rpcOK || result->results.empty() ) return;
-
-        auto results_0 = result->results.at(0);
-        auto latency = results_0.latency_ms;
-        last_test_time = QDateTime::currentSecsSinceEpoch();
+        const bool received = rpcOK && result && !result->results.empty();
+        const auto latency = received && result->results.front().error.empty()
+            ? result->results.front().latency_ms : -1;
+        const auto error = received ? QString::fromStdString(result->results.front().error)
+                                    : tr("Ядро не вернуло результат проверки.");
 
         runOnUiThread([=,this] {
             // The profile was stopped or swapped while this test was in flight.
             // Writing the latency now would attribute it to whichever profile is
             // running, so drop the result instead.
-            if (runningId() != testId) {
-                return;
-            }
+            QMutexLocker guard(&runningMutex);
+            const auto notice = connectionWatch.finish(*token, latency > 0);
+            if (!notice || !running || running->id != testId || Configs::dataStore->prepare_exit) return;
+            guard.unlock();
+            last_test_time = QDateTime::currentSecsSinceEpoch();
 #ifdef Q_OS_WIN
             if(appProxyPanel)appProxyPanel->recordTest(testId,latency);
-#endif
-            if (!results_0.error.empty()) {
-                MW_show_log(QString("UrlTest error: %1").arg(
-                    QString::fromUtf8(results_0.error.c_str())));
+            if (*notice != Fluxy::ConnectionWatch::Notice::None) {
+                const bool lost = *notice == Fluxy::ConnectionWatch::Notice::Lost;
+                const auto message = lost
+                    ? tr("Проверка соединения не прошла. Профиль остаётся активным. Проверьте сеть или сервер.")
+                    : tr("Соединение восстановлено.");
+                MW_show_log("[Fluxy] " + message);
+                if (isVisible() && !isMinimized()) Fluxy::toast(this,message);
+                else if (tray && tray->isVisible() && QSystemTrayIcon::supportsMessages())
+                    tray->showMessage("Fluxy",message,lost ? QSystemTrayIcon::Warning : QSystemTrayIcon::Information);
             }
+#endif
+            if (!error.isEmpty()) MW_show_log("UrlTest error: " + error);
             auto profile = Configs::profileManager->GetProfile(testId);
             if (profile != nullptr){
                 if (latency <= 0) {
@@ -702,6 +719,10 @@ bool MainWindow::set_system_dns(bool set, bool save_set) {
 void MainWindow::profile_start(int _id, bool do_not_test) {
     bool switchingApps=false;
 #ifdef Q_OS_WIN
+    if(appProxyPanel&&appProxyPanel->lockedIdle()){
+        MW_show_log(tr("Включена защита App TUN. Для смены режима нажмите «Отключить»."));
+        return;
+    }
     if(appProxyPanel&&appProxyPanel->recovering())appProxyPanel->requestStop();
     setProperty("fluxError",false);
     setProperty("studioStartupHandled",true);
@@ -860,8 +881,12 @@ void MainWindow::profile_start(int _id, bool do_not_test) {
     // timeout message
     auto restartMsgbox = new QMessageBox(QMessageBox::Question, software_name, tr("If there is no response for a long time, it is recommended to restart the software."), QMessageBox::Yes | QMessageBox::No, this);
     connect(restartMsgbox, &QMessageBox::accepted, this, [=,this] { MW_dialog_message("", "RestartProgram"); });
-    auto restartMsgboxTimer = new MessageBoxTimer(this, restartMsgbox, 10000);
+    MessageBoxTimer::schedule(restartMsgbox, 10000);
     auto stopped=std::make_shared<QSemaphore>();
+#ifdef Q_OS_WIN
+    const bool startingApps=appProxyPanel && appProxyPanel->startingCore();
+    if(startingApps)appProxyPanel->startupDispatched();
+#endif
     dispatched=true;
     runOnUiThread([this, stopped](){
         profile_stop(false, true, true);
@@ -874,20 +899,20 @@ void MainWindow::profile_start(int _id, bool do_not_test) {
         runOnUiThread([this] {
             this->ui->start_stop_button->setState(Icon::State::CONNECTING);
         });
-        const bool started=profile_start_stage2();
+        const bool started=!runningCopy() && profile_start_stage2();
         if (!started) {
             MW_show_log("<<<<<<<< " + tr("Failed to start profile %1").arg(ent->DisplayTypeAndName()));
             runOnUiThread([this] {
-                this->ui->start_stop_button->setState(Icon::State::IDLE);
+                this->ui->start_stop_button->setState(runningCopy() ? Icon::State::RUNNING : Icon::State::IDLE);
 #ifdef Q_OS_WIN
                 setProperty("fluxError",true);
-                if(appProxyPanel) appProxyPanel->startupFailed();
 #endif
             });
         }
-        runOnUiThread([this,switchingApps,started,ent]{
+        runOnUiThread([=,this]{
             mu_starting.unlock();
 #ifdef Q_OS_WIN
+            if(startingApps && appProxyPanel)appProxyPanel->startupFinished(started);
             if(switchingApps && appProxyPanel)appProxyPanel->switchFinished(started?ent->id:-1);
 #endif
         });
@@ -899,14 +924,7 @@ void MainWindow::profile_start(int _id, bool do_not_test) {
         }
         // cancel timeout
         runOnUiThread([=,this] {
-            restartMsgboxTimer->cancel();
-            // Deliberately NOT deleteLater()'d. A queued timeoutFunc can still be
-            // sitting in the event queue, and disconnect() does not remove a posted
-            // QMetaCallEvent - deleting the timer here left sendTimerEvent() with a
-            // dangling receiver (AV read of a garbage QObject, see the crashes at
-            // nekobox+0x2490b3 / QEventDispatcherWin32Private::sendTimerEvent).
-            // It is a child of `this`, so it is freed with the window; cancel() has
-            // already stopped it and detached it from the box.
+            MessageBoxTimer::cancel(restartMsgbox);
             restartMsgbox->deleteLater();
         });
     });
@@ -970,7 +988,50 @@ bool MainWindow::set_spmode_system_proxy(bool enable, bool save) {
     return enable;
 }
 
-void MainWindow::profile_stop(bool crash, bool block, bool manual) {
+bool MainWindow::prepareGroupRemoval(int gid) {
+    auto group=Configs::profileManager->GetGroup(gid);
+    if (!group) return false;
+    const auto ids=group->profiles;
+    auto *store=Configs::dataStore;
+    auto ownsRunning=[&]{auto p=runningCopy();return (p && p->gid==gid) || ids.contains(store->started_id);};
+    auto idle=[](QMutex &m){if(!m.tryLock())return false;m.unlock();return true;};
+    QProgressDialog progress(tr("Отключение перед удалением группы…"),QString(),0,0,this);
+    progress.setWindowModality(Qt::ApplicationModal);
+    progress.setCancelButton(nullptr);
+    QElapsedTimer elapsed;elapsed.start();
+    bool requested=false;
+    for (;;) {
+        bool apps=false;
+#ifdef Q_OS_WIN
+        apps=appProxyPanel && appProxyPanel->usesProfiles(ids);
+        if (apps && !requested) {requested=true;appProxyPanel->requestStop();}
+#endif
+        if (!apps && idle(mu_starting) && idle(mu_stopping)) {
+            if (!ownsRunning()) break;
+            if (requested) break;
+            if (!runningCopy()) break;
+            requested=true;
+            profile_stop(false,false,true,true);
+        }
+        if (elapsed.elapsed()>20000) break;
+        if (!progress.isVisible()) progress.show();
+        QEventLoop wait;
+        QTimer::singleShot(40,&wait,&QEventLoop::quit);
+        wait.exec(QEventLoop::ExcludeUserInputEvents);
+    }
+    progress.hide();
+    if (elapsed.elapsed()>20000 || ownsRunning() || Configs::profileManager->GetGroup(gid)!=group) {
+        QMessageBox::warning(this,"Fluxy",tr("Не удалось подтвердить отключение. Группа сохранена."));
+        return false;
+    }
+    if (ids.contains(store->remember_id)) {store->remember_id=-1919;store->Save();}
+    auto prefs=Configs::windowSettings->settings();
+    for (const auto key:{"showybox/appStartupProfile","flux/miniServer"})
+        if (ids.contains(prefs.value(key,-1).toInt())) prefs.remove(key);
+    return true;
+}
+
+void MainWindow::profile_stop(bool crash, bool block, bool manual, bool disableSystemProxy) {
 #ifdef Q_OS_WIN
     if (appProxyPanel && appProxyPanel->busy() && !Configs::dataStore->prepare_exit && !block) {
         if (crash) appProxyPanel->backendStopped();
@@ -1005,6 +1066,13 @@ void MainWindow::profile_stop(bool crash, bool block, bool manual) {
     if (!mu_stopping.tryLock()) {
         return;
     }
+    const bool restoreProxy = disableSystemProxy && Configs::dataStore->spmode_system_proxy;
+    if (restoreProxy && set_spmode_system_proxy(false, false)) {
+        mu_stopping.unlock();
+        return;
+    }
+    const bool wasCollecting = Stats::trafficLooper->loop_enabled;
+    const bool wasSuspended = Stats::connection_lister->suspend;
     // Handing a QMutex from the thread that locked it to another thread to
     // unlock is an error in Qt and could leave the caller waiting forever,
     // a semaphore is the primitive meant to be released across threads.
@@ -1014,13 +1082,13 @@ void MainWindow::profile_stop(bool crash, bool block, bool manual) {
     auto restartMsgbox = new QMessageBox(QMessageBox::Question, software_name, tr("If there is no response for a long time, it is recommended to restart the software."),
                                          QMessageBox::Yes | QMessageBox::No, this);
     connect(restartMsgbox, &QMessageBox::accepted, this, [=,this] { MW_dialog_message("", "RestartProgram"); });
-    auto restartMsgboxTimer = new MessageBoxTimer(this, restartMsgbox, 5000);
+    MessageBoxTimer::schedule(restartMsgbox, 5000);
 
     Stats::trafficLooper->loop_enabled = false;
     Stats::connection_lister->suspend = true;
     UpdateConnectionListWithRecreate({});
     Stats::trafficLooper->loop_mutex.lock();
-    Stats::trafficLooper->UpdateAll();
+    if (!crash) Stats::trafficLooper->UpdateAll();
     for (const auto &item: Stats::trafficLooper->items) {
         if (item->id < 0) continue;
         auto profile = Configs::profileManager->GetProfile(item->id);
@@ -1030,11 +1098,20 @@ void MainWindow::profile_stop(bool crash, bool block, bool manual) {
     }
     Stats::trafficLooper->loop_mutex.unlock();
 
-    restartMsgboxTimer->cancel();
-    // Same reason as in profile_start(): keep the timer alive so a timeout that is
-    // already queued cannot be delivered to a freed QObject. Child of `this`, freed
-    // with the window; cancel() stopped it and detached it from the box.
+    MessageBoxTimer::cancel(restartMsgbox);
     restartMsgbox->deleteLater();
+
+    if (crash && block) {
+        // The core is gone. Finish cleanup synchronously on the GUI queue
+        // before CoreStarted can try to acquire mu_stopping again.
+        if (Configs::dataStore->started_id == id) Configs::dataStore->started_id = -1919;
+        Configs::dataStore->need_keep_vpn_off = false;
+        setRunning(nullptr);
+        mu_stopping.unlock();
+        refresh_status();
+        refresh_proxy_list_impl_refresh_data(id, true);
+        return;
+    }
 
     ui->start_stop_button->setState(Icon::State::DISCONNECTING);
 
@@ -1043,18 +1120,29 @@ void MainWindow::profile_stop(bool crash, bool block, bool manual) {
         MW_show_log(">>>>>>>> " + tr("Stopping profile %1").arg(stoppingName));
         if (!profile_stop_stage2()) {
             MW_show_log("<<<<<<<< " + tr("Failed to stop, please restart the program."));
-            runOnUiThread([this] {
+            runOnUiThread([this, restoreProxy, wasCollecting, wasSuspended] {
+                Stats::trafficLooper->loop_enabled = wasCollecting;
+                Stats::connection_lister->suspend = wasSuspended;
+                const bool proxyFailed = restoreProxy && !set_spmode_system_proxy(true, false);
                 ui->start_stop_button->setState(Icon::State::RUNNING);
+                mu_stopping.unlock();
+                if (proxyFailed)
+                    QMessageBox::warning(this, "Fluxy", tr("Не удалось восстановить системный прокси. Включите его вручную."));
             });
+            if (block) blocker.release();
+            return;
         }
 
         if (manual) Configs::dataStore->UpdateStartedId(-1919);
+        else if (crash && Configs::dataStore->started_id == id)
+            Configs::dataStore->started_id = -1919; // retain remember_id for recovery
         Configs::dataStore->need_keep_vpn_off = false;
         setRunning(nullptr);
 
         if (block) blocker.release();
 
         runOnUiThread([=, this] {
+            if (restoreProxy) set_spmode_system_proxy(false, true);
             refresh_status();
             refresh_proxy_list_impl_refresh_data(id, true);
 

@@ -18,10 +18,11 @@ static void events() { QApplication::processEvents(); }
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     try {
-        check(MainWindowState::displayName({}, {}) == "NekoBox", "Default name");
-        check(MainWindowState::displayName({}, "Iblis") == "NekoBox", "Legacy global name");
-        check(MainWindowState::displayName(" NyameBox ") == "NekoBox", "Legacy configured name");
-        check(MainWindowState::displayName("nekobox") == "NekoBox", "Canonical capitalization");
+        check(MainWindowState::displayName({}, {}) == "Fluxy", "Default name");
+        check(MainWindowState::displayName({}, "Iblis") == "Fluxy", "Legacy global name");
+        check(MainWindowState::displayName(" NyameBox ") == "Fluxy", "Legacy configured name");
+        check(MainWindowState::displayName("nekobox") == "Fluxy", "Legacy NekoBox name");
+        check(MainWindowState::displayName("fluxy") == "Fluxy", "Canonical capitalization");
         check(MainWindowState::displayName("My personal client", "Iblis") == "My personal client", "Custom name lost");
         std::cout << "PASS: canonical branding and preserved custom names\n";
 

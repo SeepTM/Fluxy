@@ -59,6 +59,8 @@ namespace Configs_sys {
         QMutex restarting;
 
         QElapsedTimer coreRestartTimer;
+        int restartAttempts = 0;
+        unsigned long long restartGeneration = 0;
 
     protected:
         bool started = false;

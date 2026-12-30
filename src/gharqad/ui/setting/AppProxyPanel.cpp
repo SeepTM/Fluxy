@@ -1,5 +1,13 @@
+#include <nekobox/ui/setting/AppTunGuard.hpp>
+#include <nekobox/ui/setting/GuardSession.hpp>
+#ifdef Q_OS_WIN
+#include "GuardWorker.inc"
+#include <nekobox/ui/setting/AppChildren.hpp>
+#endif
 #include <nekobox/ui/setting/AppProxyPanel.h>
 #include <nekobox/ui/FluxRoutes.hpp>
+#include <nekobox/ui/SettingsNavigation.hpp>
+#include <QScreen>
 #include <nekobox/ui/StudioAppProxyVisual.hpp>
 #include <nekobox/ui/mainwindow.h>
 #include <nekobox/dataStore/Database.hpp>
@@ -85,6 +93,21 @@ AppProxyPanel::AppProxyPanel(MainWindow *w): QWidget(w), window(w),history(QFile
     list=visual.list; add=visual.add; addFolder=visual.addFolder; remove=visual.remove;
     start=visual.start; restart=visual.restart; stop=visual.stop;
     status=visual.status; selectionStatus=visual.selectionStatus;
+    enginePicker=visual.engine;
+    connect(findChild<QPushButton*>("fluxNetworkOptions"),&QPushButton::clicked,this,[this]{options(4);});
+    sessionEngine=visual.sessionEngine;
+    connect(enginePicker,&QComboBox::activated,this,[this](int index){
+        auto prefs=Configs::windowSettings->settings();
+        const auto previous=prefs.value("flux/engine");
+        prefs.setValue("flux/engine",enginePicker->itemData(index).toString());
+        prefs.sync();
+        if(prefs.status()!=QSettings::NoError){
+            if(previous.isValid())prefs.setValue("flux/engine",previous);
+            else prefs.remove("flux/engine");
+            QMessageBox::warning(this,tr("Fluxy"),tr("Не удалось сохранить режим перехвата."));
+        }
+        refreshEngine();
+    });
     connect(findChild<QPushButton*>("studioAddProcess"),&QPushButton::clicked,this,&AppProxyPanel::pickProcess);
 
     QFile f(selectionPath());
@@ -160,7 +183,7 @@ bool AppProxyPanel::insertSelection(const QString &path,bool directory) {
     item->setData(PathRole,p);
     item->setData(FolderRole,directory);
     if(Fluxy::animate(list))changeRows(false);
-    item->setToolTip(directory?tr("Все EXE в этой папке и её подпапках"):QDir::toNativeSeparators(p));
+    item->setToolTip(directory?tr("Защита проверяет новые EXE в папке и подпапках каждые пять секунд."):QDir::toNativeSeparators(p));
     return true;
 }
 bool AppProxyPanel::writeSelection() {
@@ -183,6 +206,18 @@ bool AppProxyPanel::validateSelection() {
     if(!writeSelection()){status->setText(tr("Не удалось сохранить список приложений.")); return false;}
     return true;
 }
+void AppProxyPanel::refreshEngine() {
+    auto prefs=Configs::windowSettings->settings();
+    const bool nextTun=FluxRoutes::useTunEngine(prefs);
+    enginePicker->setCurrentIndex(nextTun?0:1);
+    enginePicker->setEnabled(!recovering() && (state==Idle || state==Active));
+    sessionEngine->setVisible(state!=Idle);
+    const auto current=enginePicker->itemText(sessionTunMode?0:1);
+    sessionEngine->setText(nextTun==sessionTunMode
+        ? tr("Текущий режим: %1").arg(current)
+        : tr("Сейчас %1. Для смены отключитесь и подключитесь заново.").arg(current));
+}
+
 void AppProxyPanel::updateSelectionStatus() {
     const auto paths=selection();
     int folders=0;
@@ -199,25 +234,63 @@ void AppProxyPanel::updateSelectionStatus() {
     restart->setEnabled(state==Active && !paths.isEmpty());
     stop->setEnabled(recovering() || (state==Starting && !cancelStarting) || state==WaitingWorker || state==Active || state==Switching || state==Guarded || state==StopPending);
 }
-void AppProxyPanel::setPhase(Phase p,const QString &message) {
+void AppProxyPanel::setPhase(Phase p,const QString &text) {
+    auto message=text;
+    if(p==Idle && tunGuard && pendingServer<0)
+        message+=tr(" Прямой доступ выбранных программ заблокирован. Чтобы снять защиту, нажмите «Отключить».");
     window->setProperty("fluxError",p==StopPending||(p==Idle&&!manualStop&&message!=tr("Не подключено")));
     if(p==Active||p==StopPending||(p==Idle&&message!=tr("Не подключено")))Fluxy::toast(window,message);
     Fluxy::busy(start,p==Starting||p==WaitingWorker);
     if(p==Active){
-        lastServer=Configs::dataStore->started_id;wasActive=true;failures=0;testTicks=0;
+        if(state!=Active){
+            ++sampleEpoch;
+            networkSignature.clear();setProperty("networkSampled",false);
+            setProperty("trafficSession",QUuid::createUuid().toString());
+            samplePending=false;
+            lastCoreReply.start();warnedCore=false;watchTicks=0;
+            lastCounters.clear();sessionTotals.clear();liveTraffic={};sampleTime.start();
+        }
+        lastServer=Configs::dataStore->started_id;wasActive=true;testTicks=0;
         if(!history.session.isValid())history.begin();
     }
     if(p==StopPending || p==Active || (p==Idle && message!=tr("Не подключено")))MW_show_log(QStringLiteral("[Fluxy] ")+message);
-    state=p; status->setText(message); StudioDesign::setAppProxyVisualState(status,p==Active?"active":p==Idle?"idle":"pending"); StudioDesign::setAppModeState(window,p==Active,p!=Idle); updateSelectionStatus();
+    state=p; refreshEngine(); status->setText(message); StudioDesign::setAppProxyVisualState(status,p==Active?"active":p==Idle?"idle":"pending"); StudioDesign::setAppModeState(window,p==Active,p!=Idle); updateSelectionStatus();
     if(p==Idle) monitor.stop(); else if(!monitor.isActive()) monitor.start();
 }
 void AppProxyPanel::requestStart() {
-    retries=0;pendingServer=-1;
+    if(lockedIdle())return;
+    retries=0;pendingServer=-1;restoringCore=false;
     window->setProperty("studioStartupHandled",true);
     beginStart(Configs::dataStore->started_id,false);
 }
-void AppProxyPanel::startupFailed(){
-    if(state==Starting)finishSession(tr("Ядро не смогло запустить профиль."),false);
+void AppProxyPanel::startupFinished(bool success){
+    awaitingStart=false;
+    if(state!=Starting)return;
+    if(cancelStarting){
+        finishSession(tr("Подключение отменено."),true);
+    }else if(!success){
+        if(sessionTunMode && wasActive && Configs::dataStore->started_id==lastServer && lastServer>=0){
+#ifdef Q_OS_WIN
+            if(tunGuard && !tunGuard->hasTunnel()){
+                finishSession(tr("Не удалось применить новый список App TUN."),true);
+                return;
+            }
+#endif
+            requestedProfile=lastServer;
+            setPhase(Active,tr("Не удалось сменить сервер. Сохранено прежнее подключение."));
+        }else{
+            if(sessionTunMode && wasActive && lastServer>=0 && !manualStop &&
+               !Configs::dataStore->prepare_exit && requestedProfile!=lastServer){
+                // A failed switch already stopped the old profile. Restore it
+                // once, without applying fastest-server or backup preferences.
+                pendingServer=lastServer;
+                recoveryTunMode=true;
+                restoringCore=true;
+                retryTicks=0;
+            }
+            finishSession(tr("Ядро не смогло запустить профиль."),false);
+        }
+    }else elapsed.restart();
 }
 void AppProxyPanel::startConfigured(int id){
     if(state!=Idle || Configs::dataStore->prepare_exit || Configs::dataStore->started_id>=0)return;
@@ -228,13 +301,14 @@ void AppProxyPanel::startConfigured(int id){
         setPhase(Idle,tr("Сервер автоподключения недоступен. Выберите его заново в настройках."));return;
     }
     if(retries==0&&Configs::windowSettings->settings().value("flux/fastest",false).toBool()){
-        int bestMs=profile->latencyInt>0?profile->latencyInt:INT_MAX;
+        int bestMs=serverScore(id,profile->latencyInt);
         for(const auto &[gid,group]:Configs::profileManager->groups){
             if(!group||group->archive)continue;
             for(int candidate:group->profiles){
                 auto p=Configs::profileManager->GetProfile(candidate);
-                if(p&&!p->chain_link&&p->latencyInt>0&&p->latencyInt<bestMs){
-                    id=candidate;bestMs=p->latencyInt;
+                if(p&&!p->chain_link&&!p->IsFullConfig()&&p->latencyInt>0){
+                    const int score=serverScore(candidate,p->latencyInt);
+                    if(score<bestMs){id=candidate;bestMs=score;}
                 }
             }
         }
@@ -242,9 +316,31 @@ void AppProxyPanel::startConfigured(int id){
     }
     beginStart(id,true);
 }
+bool AppProxyPanel::protectTun(const QStringList &paths,QString &alias){
+#ifdef Q_OS_WIN
+    auto next=std::make_unique<GuardSession>();
+    auto settings=Configs::windowSettings->settings();
+    if(auto error=next->arm(paths,settings.value("flux/exclusions").toStringList(),settings.value("flux/guardDns",false).toBool())){
+        const auto message=tr("Не удалось включить защиту App TUN (Windows %1). Подключение отменено.").arg(error);
+        if(state==Idle)setPhase(Idle,message);
+        else Fluxy::toast(window,message);
+        return false;
+    }
+    tunGuard=std::move(next);
+    setProperty("guardLost",false);
+    alias="tun_"+QUuid::createUuid().toString(QUuid::Id128).left(10);
+    return true;
+#else
+    return false;
+#endif
+}
 void AppProxyPanel::beginStart(int id,bool automatic) {
 #ifdef Q_OS_WIN
     if(state!=Idle)return;
+    if(tunGuard && (!automatic || selection()!=appliedSelection)){
+        setPhase(Idle,tr("Список приложений изменился. Автозапуск отменён."));
+        return;
+    }
     if(!validateSelection()){setPhase(Idle,status->text());return;}
     auto *d=Configs::dataStore;
     if(d->spmode_vpn || d->spmode_system_proxy || d->system_dns_set) {
@@ -253,7 +349,7 @@ void AppProxyPanel::beginStart(int id,bool automatic) {
         return;
     }
     auto prefs=Configs::windowSettings->settings();
-    const bool tunMode=FluxRoutes::useTunEngine(prefs);
+    const bool tunMode=tunGuard || (restoringCore ? recoveryTunMode : FluxRoutes::useTunEngine(prefs));
     if(tunMode){
         if(!window->get_elevated_permissions()){
             setPhase(Idle,tr("Для запуска App-Only TUN нужны права администратора Windows.")); return;
@@ -270,9 +366,10 @@ void AppProxyPanel::beginStart(int id,bool automatic) {
                "Другие приложения не выбираются автоматически. Уже открытые подключения могут потребовать перезапуска приложения."),
             QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
     }
-    auto plan=FluxRoutes::make(selection(),prefs);
-    plan.tunMode=tunMode;
+    auto plan=FluxRoutes::make(selection(),prefs,tunMode);
     if(plan.ports.size()>64||plan.ids.values().contains(-2)){setPhase(Idle,tr("Проверьте правила серверов. Допускается до 64 разных серверов."));return;}
+    if(!tunGuard)setProperty("fluxChildren",QVariant());
+    if(tunMode && !protectTun(selection()+FluxRoutes::appendChildren(plan,property("fluxChildren").toMap()),plan.tunAlias))return;
     FluxRoutes::publish(plan);
     sessionTunMode=tunMode;
     manualStop=false;requestedProfile=id;window->setProperty("fluxError",false);
@@ -292,7 +389,7 @@ void AppProxyPanel::launchWorker() {
     if(!validateSelection()){ finishSession(status->text()); return; }
     closeWorkerHandle();
     token=QUuid::createUuid().toString(QUuid::WithoutBraces);
-    auto prefs=Configs::windowSettings->settings();auto plan=FluxRoutes::make(selection(),prefs);
+    auto prefs=Configs::windowSettings->settings();auto plan=FluxRoutes::make(selection(),prefs,sessionTunMode);
     if(plan.ports!=FluxRoutes::current().ports){finishSession(tr("Изменены серверы приложений. Подключитесь заново."));return;}
     auto raw=plan.data();
     if(!writeFile(folder()+"/FluxySession.json",raw)){finishSession(tr("Не удалось сохранить маршруты сеанса."));return;}
@@ -332,10 +429,11 @@ void AppProxyPanel::finishSession(const QString &message, bool stopCore) {
     if(wasActive&&!manualStop&&!Configs::dataStore->prepare_exit&&!restartPending)scheduleRecovery();
     wasActive=false;
     closeWorkerHandle(); restartPending=false; cancelStarting=false; workerReportedStopped=false; sessionTunMode=false;
-    appliedSelection.clear(); token.clear();
+    if(!tunGuard)appliedSelection.clear();
+    token.clear();
     const bool had=Configs::dataStore->app_proxy_mode;
     Configs::dataStore->app_proxy_mode=false;
-    setPhase(Idle,recovering()?message+tr(" Ожидаю восстановления. Для отмены нажмите «Отключить»."):message);
+    setPhase(Idle,pendingServer>=0?message+tr(" Ожидаю восстановления. Для отмены нажмите «Отключить»."):message);
     if(stopCore && had && Configs::dataStore->started_id>=0) window->profile_stop(false,false,true);
 }
 bool AppProxyPanel::signalStop(bool relaunch,const QString &message) {
@@ -430,9 +528,10 @@ void AppProxyPanel::requestRestart() {
     auto prefs=Configs::windowSettings->settings();
     if(sessionTunMode){
         const int id=requestedProfile>=0?requestedProfile:Configs::dataStore->started_id;
-        auto plan=FluxRoutes::make(selection(),prefs);
-        plan.tunMode=true;
+        auto plan=FluxRoutes::make(selection(),prefs,sessionTunMode);
         if(plan.ports.size()>64||plan.ids.values().contains(-2)){Fluxy::toast(window,tr("Проверьте правила серверов."));return;}
+        if(!prefs.value("flux/tunChildren").toBool())setProperty("fluxChildren",QVariant());
+        if(!protectTun(selection()+FluxRoutes::appendChildren(plan,property("fluxChildren").toMap()),plan.tunAlias))return;
         FluxRoutes::publish(plan);
         appliedSelection=selection();
         elapsed.restart();
@@ -440,16 +539,31 @@ void AppProxyPanel::requestRestart() {
         window->profile_start(id,true);
         return;
     }
-    if(FluxRoutes::make(selection(),prefs).ports!=FluxRoutes::current().ports){
+    if(FluxRoutes::make(selection(),prefs,sessionTunMode).ports!=FluxRoutes::current().ports){
         Fluxy::toast(window,tr("Для смены серверов отключите и подключите приложения заново."));return;
     }
     signalStop(true);
 }
+bool AppProxyPanel::usesProfiles(const QList<int> &ids) const {
+    if (recovering() && ids.contains(pendingServer)) return true;
+    if (!busy()) return false;
+    if (ids.contains(requestedProfile) || ids.contains(Configs::dataStore->started_id)) return true;
+    if (state==Switching && (ids.contains(change.previous) || ids.contains(change.target))) return true;
+    const auto plan=FluxRoutes::current();
+    for (int id:ids) if (plan.ports.contains(id)) return true;
+    return false;
+}
 void AppProxyPanel::requestStop() {
-    manualStop=true;pendingServer=-1;resumed=false;wasSleeping=false;
+    tunGuard.reset();
+    manualStop=true;pendingServer=-1;resumed=false;wasSleeping=false;restoringCore=false;
     window->setProperty("studioStartupHandled",true);
     if(state==Idle){setPhase(Idle,tr("Отключено пользователем."));return;}
     restartPending=false;
+    if(state==Starting && awaitingStart){
+        cancelStarting=true;
+        setPhase(Starting,tr("Отменяю подключение при завершении запуска профиля…"));
+        return;
+    }
     if(sessionTunMode){
         finishSession(tr("Отключено пользователем."),true);
         return;
@@ -492,13 +606,26 @@ void AppProxyPanel::backendStopped(){
         signalStop(false,tr("Профиль остановился. Перехват отключён."));
 }
 void AppProxyPanel::tick(){
+    // The core thread can clear started_id before its queued loss event runs.
+    // Let coreLost capture the active mode before ordinary stop handling.
+    if(state==Active && !manualStop && !Configs::dataStore->core_running &&
+       Configs::dataStore->started_id<0 && readyCore)return;
     if(state==Starting){
+        // The previous ID can remain visible during a same-server restart.
+        // Wait for the RPC completion before checking the local listener.
+        if(awaitingStart)return;
         const auto running=Configs::dataStore->started_id;
         const bool ready=running>=0 && (requestedProfile<0 || requestedProfile==running) && (sessionTunMode || selectedPortReady());
         if(ready){
             if(cancelStarting) finishSession(tr("Подключение отменено."));
             else if(sessionTunMode){
-                appliedSelection=selection();
+#ifdef Q_OS_WIN
+                auto error=tunGuard?tunGuard->bindTun(FluxRoutes::current().tunAlias):ERROR_INVALID_HANDLE;
+                if(error){
+                    finishSession(tr("Не удалось привязать защиту к App TUN (Windows %1).").arg(error));
+                    return;
+                }
+#endif
                 setPhase(Active,tr("Подключено: App-Only TUN активен. Выбранные приложения идут через прокси, остальные — напрямую."));
             } else launchWorker();
         }else if(elapsed.elapsed()>20000){
@@ -710,8 +837,36 @@ void AppProxyPanel::collect(bool final){
     }
 }
 void AppProxyPanel::coreReady(){readyCore=true;}
-void AppProxyPanel::coreLost(){readyCore=false;if(busy())backendStopped();}
+void AppProxyPanel::coreLost(){
+    readyCore=false;
+    if(busy()&&!manualStop)setProperty("fluxIncident","core-exit");
+#ifdef Q_OS_WIN
+    // Reauthorize existing flows against an all-external-traffic block.
+    // Failed replacement leaves the old interface restriction in force.
+    if(tunGuard && tunGuard->seal())
+        MW_show_log(tr("App TUN: не удалось обновить блокировку. Сохранены предыдущие фильтры."));
+#endif
+    if(!busy())return;
+    if(!manualStop && !Configs::dataStore->prepare_exit && lastServer>=0 &&
+       (state==Active || state==Guarded || (wasActive && (state==Starting || state==Switching)) ||
+        (state==Starting && retries>0 && requestedProfile==lastServer))){
+        pendingServer=lastServer;
+        recoveryTunMode=sessionTunMode;
+        restoringCore=true;
+        retryTicks=0;
+        wasSleeping=resumed=false;
+        MW_show_log(tr("[Fluxy] После перезапуска ядра повторно подключу сервер №%1.").arg(lastServer));
+        if(sessionTunMode){
+            finishSession(tr("Ядро остановилось. Восстанавливаю прежний сервер."),false);
+        }else if(state==Active || state==Switching || state==Starting){
+            backendStopped();
+        }
+        return;
+    }
+    backendStopped();
+}
 void AppProxyPanel::scheduleRecovery(){
+    if(restoringCore)return;
     if(manualStop||retries>=1||Configs::dataStore->prepare_exit)return;
     if(wasSleeping&&!resumed)return;
     auto prefs=fluxPrefs();
@@ -737,19 +892,10 @@ bool AppProxyPanel::nativeEventFilter(const QByteArray&,void *msg,qintptr*){
     return false;
 }
 void AppProxyPanel::recordTest(int id,int latency){
+    setProperty("fluxScoreCache",QVariant());
     setProperty("fluxLastTest",QVariantList{id,latency,QDateTime::currentMSecsSinceEpoch()});
     history.append("ping",{Fluxy::History::time(),id,latency});history.save();
-    if(state!=Active||id!=lastServer||manualStop)return;
-    if(latency>0){failures=0;return;}
-    auto backup=fluxPrefs().value("flux/backup",-1).toInt();
-    if(backup>=0&&backup!=id&&retries==0&&++failures>=3 &&
-       Configs::profileManager->GetProfile(backup) &&
-       Configs::profileManager->GetGroup(Configs::profileManager->GetProfile(backup)->gid) &&
-       !Configs::profileManager->GetGroup(Configs::profileManager->GetProfile(backup)->gid)->archive)
-    {
-        if(!FluxRoutes::current().ports.isEmpty())holdRoutes();
-        else signalStop(false,tr("Сервер не ответил на три теста подряд."));
-    }
+    // A failed URL check does not imply the local core or adapter stopped.
 }
 void AppProxyPanel::smartTick(){
     if(Configs::dataStore->prepare_exit)return;
@@ -757,21 +903,37 @@ void AppProxyPanel::smartTick(){
         const int tick=property("statsTick").toInt()+1;
         if(tick>=3)collect();
         setProperty("statsTick",tick%3);
-        if(++testTicks>=30){testTicks=0;
-            auto backup=fluxPrefs().value("flux/backup",-1).toInt();
-            if(backup>=0&&backup!=lastServer&&!manualStop&&!retries)window->fluxTest();
-        }
+    }
+    const auto *store=Configs::dataStore;
+    const bool monitoring=(state==Active && !manualStop) || (state==Idle && store->spmode_vpn);
+    if(!monitoring || store->started_id<0 || !store->core_running)testTicks=0;
+    else if(++testTicks>=30){
+        testTicks=0;
+        // A minute of continuous operation ends the previous recovery episode.
+        if(state==Active)retries=0;
+        window->fluxTest();
     }
     if(manualStop)return;
     if(pendingServer>=0){
-        if(++retryTicks>15){pendingServer=-1;setPhase(Idle,tr("Истекло время ожидания восстановления."));return;}
-        if(retryTicks>=3&&state==Idle&&readyCore&&Configs::dataStore->core_running&&Configs::dataStore->started_id<0){
-            int id=pendingServer;pendingServer=-1;++retries;resumed=wasSleeping=false;
+        if(++retryTicks>15){
+            pendingServer=-1;restoringCore=false;
+            const auto message=tr("Истекло время ожидания восстановления.");
+            if(state==Idle)setPhase(Idle,message);
+            else {status->setText(message);MW_show_log(message);}
+            return;
+        }
+        if(restoringCore && readyCore && store->core_running && state==Guarded){
+            signalStop(false,tr("Перезапускаю перехват после сбоя ядра."));
+            return;
+        }
+        if(!awaitingStart && (restoringCore||retryTicks>=3)&&state==Idle&&readyCore&&Configs::dataStore->core_running&&Configs::dataStore->started_id<0){
+            int id=pendingServer;pendingServer=-1;retries=1;resumed=wasSleeping=false;
             startConfigured(id);
+            restoringCore=false;
         }
         return;
     }
-    if(state!=Idle||Configs::dataStore->started_id>=0||!readyCore||!Configs::dataStore->core_running)return;
+    if(tunGuard||state!=Idle||Configs::dataStore->started_id>=0||!readyCore||!Configs::dataStore->core_running)return;
     auto p=fluxPrefs();auto trigger=p.value("flux/trigger").toString();
     if(trigger.isEmpty()||!selection().contains(trigger,Qt::CaseInsensitive))return;
     bool running=runningProgram(trigger);
@@ -804,7 +966,8 @@ bool applyBackdrop(QWidget*,bool,bool);
 void cleanupUpdateLeftovers(){
     const QDir root(folder());
     const QRegularExpression autoBackup(QStringLiteral("^Fluxy-Backup-\\d{8}-\\d{6}-.+$"));
-    const auto entries = root.entryInfoList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+    const auto entries = root.entryInfoList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot,QDir::Name|QDir::Reversed);
+    bool retained=false;
     for (const auto &info : entries) {
         if (info.isSymLink()) continue;
 #ifdef Q_OS_WIN
@@ -812,6 +975,10 @@ void cleanupUpdateLeftovers(){
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
 #endif
         const QString name = info.fileName();
+        if(autoBackup.match(name).hasMatch()){
+            if(!QFileInfo(info.filePath()+"/Fluxy.exe").isFile())continue;
+            if(!retained){retained=true;continue;}
+        }
         if (name.startsWith(QStringLiteral(".fluxy-update-")) || autoBackup.match(name).hasMatch()) {
             QDir(info.absoluteFilePath()).removeRecursively();
         }
@@ -834,7 +1001,9 @@ void AppProxyPanel::optionsSetup(){
     connect(findChild<QPushButton*>("fluxLibrary"),&QPushButton::clicked,this,[this]{library();});
     connect(findChild<QPushButton*>("fluxBrowser"),&QPushButton::clicked,this,[this]{library(true);});
     connect(window->findChild<QPushButton*>("fluxDiagnose"),&QPushButton::clicked,this,[this]{diagnostics(true);});
-    connect(window->findChild<QPushButton*>("fluxStats"),&QPushButton::clicked,this,[this]{history.display(window);});
+    connect(window->findChild<QPushButton*>("fluxStats"),&QPushButton::clicked,this,[this]{safetyDialog(true);});
+    connect(window->findChild<QPushButton*>("fluxSecurity"),&QPushButton::clicked,this,[this]{safetyDialog(false);});
+    connect(&smart,&QTimer::timeout,this,&AppProxyPanel::safetyTick);
     connect(window->findChild<QPushButton*>("fluxOptions"),&QPushButton::clicked,this,[this]{options();});
     QTimer::singleShot(0,this,[this]{updateCompact(fluxPrefs().value("flux/compact",false).toBool());});
     connect(&smart,&QTimer::timeout,this,&AppProxyPanel::smartTick);smart.start(2000);
@@ -856,14 +1025,25 @@ bool applyBackdrop(QWidget *w,bool on,bool light){
 }
 void AppProxyPanel::options(int tab){
     auto prefs=fluxPrefs();
-    QDialog d(window);d.setWindowTitle("Fluxy • Параметры");d.resize(532,432);
-    auto *box=new QVBoxLayout(&d);box->setContentsMargins(15,14,15,14);box->setSpacing(12);
-    auto *tabs=new QTabWidget;box->addWidget(tabs);
+    QDialog d(window);d.setWindowTitle("Fluxy • Настройки приложений");
+    d.resize(QSize(900,620).boundedTo(d.screen()->availableGeometry().size()-QSize(40,70)));
+    auto *box=new QVBoxLayout(&d);box->setContentsMargins(18,18,18,16);box->setSpacing(14);
+    auto *row=new QHBoxLayout;row->setSpacing(14);box->addLayout(row,1);
+    auto *body=new QVBoxLayout;body->setSpacing(14);row->addLayout(body,1);
+    auto *heading=new QLabel;body->addWidget(heading);
+    auto *tabs=new QTabWidget;tabs->setObjectName("fluxSettingsTabs");body->addWidget(tabs,1);
     auto page=[tabs](QString name){
-        auto *w=new QWidget;auto *f=new QFormLayout(w);f->setSpacing(10);f->setContentsMargins(14,15,14,14);
-        f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);tabs->addTab(w,name);return f;
+        auto *scroll=new QScrollArea;scroll->setObjectName("fluxSettingsPage");
+        scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
+        auto *content=new QWidget;auto *column=new QVBoxLayout(content);
+        column->setContentsMargins(0,0,8,0);
+        auto *card=new QFrame;card->setObjectName("fluxOptionCard");column->addWidget(card);column->addStretch();
+        auto *f=new QFormLayout(card);f->setSpacing(14);f->setContentsMargins(18,18,18,18);
+        f->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        scroll->setWidget(content);content->setAutoFillBackground(false);tabs->addTab(scroll,name);return f;
     };
-    auto note=[](QFormLayout*f,QString text){auto*l=new QLabel(text);l->setWordWrap(true);l->setTextFormat(Qt::PlainText);f->addRow(l);return l;};
+    auto note=[](QFormLayout*f,QString text){auto*l=new QLabel(text);l->setObjectName("fluxHint");l->setWordWrap(true);l->setTextFormat(Qt::PlainText);f->addRow(l);return l;};
     auto choice=[](QFormLayout*f,QString name,QStringList items={}){
         auto *c=new QComboBox;c->addItems(items);c->setMinimumContentsLength(12);c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         f->addRow(name,c);return c;
@@ -871,7 +1051,7 @@ void AppProxyPanel::options(int tab){
     auto check=[&](QFormLayout*f,QString text,QString key){
         auto*c=new QCheckBox(text);c->setChecked(prefs.value("flux/"+key,false).toBool());f->addRow(c);return c;
     };
-    auto *look=page("Вид");
+    auto *look=page("Оформление");
     auto *theme=choice(look,"Тема",{"Тёмная","Светлая"});theme->setCurrentIndex(prefs.value("flux/light",false).toBool());
     auto *motion=choice(look,"Анимации",{"Отключены","Мягкие","Полные"});motion->setCurrentIndex(Fluxy::motion());
     QColor color(prefs.value("flux/accent","#65e5bd").toString());
@@ -887,12 +1067,12 @@ void AppProxyPanel::options(int tab){
     auto *holiday=check(look,"Праздничная шапка круглый год","holiday");
     auto *servers=page("Серверы");
     auto *server=choice(servers,"Сервер");auto *star=new QPushButton("В избранное");star->setMinimumWidth(185);
-    auto *best=new QPushButton("Лучшая задержка");servers->addRow(star,best);
+    auto *best=new QPushButton("Рекомендовать");servers->addRow(star,best);
     auto *favOnly=new QCheckBox("Только избранные");servers->addRow(favOnly);
     auto *query=new QLineEdit;query->setPlaceholderText("Имя сервера или группы");query->setClearButtonEnabled(true);servers->insertRow(0,query);
     auto *use=new QPushButton(state==Active?"Сменить сервер":"Подключить приложения");servers->addRow(use);
-    note(servers,"Выбор по последнему успешному тесту. Для новых замеров запустите тест на странице серверов.");
-    auto *sets=page("Наборы");
+    note(servers,"Учитываются задержка, разброс времени ответа, сбои и доступные замеры скорости. Без замеров запустите тест на странице серверов.");
+    auto *sets=page("Наборы программ");
     auto *preset=choice(sets,"Набор",{"Игры","Работа","Браузер","Общение"});
     auto *members=new QListWidget;members->setMaximumHeight(145);sets->addRow(members);
     auto *storeSet=new QPushButton("Сохранить текущие");auto *loadSet=new QPushButton("Применить");
@@ -910,21 +1090,31 @@ void AppProxyPanel::options(int tab){
         prefs.setValue(presetKey(),selection());prefs.sync();showSet();
     });
     connect(loadSet,&QPushButton::clicked,&d,[&]{if(state==Idle){restoreSet(prefs.value(presetKey()).toStringList());d.reject();}});
-    auto *autoPage=page("Автоматика");
-    auto *fastest=check(autoPage,"При автозапуске выбирать наименьшую задержку","fastest");
-    fastest->setToolTip("Из всех доступных серверов по последним успешным тестам. Без замеров используется заданный сервер. Резерв и восстановление после сна сохраняют свой выбор.");
+    const int automationIndex=tabs->count();
+    auto *autoPage=page("Автозапуск и резерв");
+    auto *fastest=check(autoPage,"При автозапуске выбирать стабильный сервер","fastest");
+    fastest->setToolTip("Без замеров используется заданный сервер. При восстановлении сохраняется прежний сервер.");
     auto *backup=choice(autoPage,"Резерв");backup->addItem("Выключен",-1);
     auto *resume=check(autoPage,"Восстановить сеанс после сна","resume");
     auto *trigger=choice(autoPage,"При запуске");trigger->addItem("Выключено",QString());
     for(auto path:selection())if(QFileInfo(path).isFile())trigger->addItem(QFileInfo(path).fileName(),path);
     trigger->setCurrentIndex(qMax(0,trigger->findData(prefs.value("flux/trigger"))));
     auto *primary=choice(autoPage,"Использовать");primary->addItem("Выберите сервер",-1);
-    note(autoPage,"Проверка резерва раз в минуту. Ручная остановка отменяет восстановление.");
-    auto *os=page("Windows");
-    auto *engine=choice(os,"Режим перехвата",{"App-Only TUN (рекомендуется)","WinDivert (классический)"});
+    note(autoPage,"При потере сети Fluxy уведомит о сбое и сохранит сеанс. После падения ядра Fluxy подключится к прежнему серверу. Резерв используется при потере перехвата. Нажмите «Отключить», чтобы отменить восстановление.");
+    auto *os=page("Сеть и Windows");
+    auto *engine=choice(os,"Режим приложений",{"App-Only TUN","WinDivert"});
     engine->setItemData(0,"tun");engine->setItemData(1,"windivert");
     engine->setCurrentIndex(FluxRoutes::useTunEngine(prefs)?0:1);
-    note(os,"App-Only TUN использует встроенный wintun (sing-box): проксирует только выбранные приложения (TCP, UDP/голос и DNS), остальные идут напрямую и без конфликтов с античитами/Zapret. WinDivert оставлен как запасной режим без виртуального адаптера. Изменение применится при следующем подключении.");
+    auto *separateUdp=new QCheckBox("Разделять UDP-сеансы для голоса и видео");
+    separateUdp->setChecked(prefs.value("flux/separateUdp",true).toBool());
+    separateUdp->setEnabled(engine->currentIndex()==0);
+    os->addRow(separateUdp);
+    connect(engine,&QComboBox::currentIndexChanged,separateUdp,[separateUdp](int i){
+        separateUdp->setEnabled(i==0);
+    });
+    note(os,"В App-Only TUN каждый адрес и порт получают отдельный сеанс. Если возникнут проблемы с играми или P2P, снимите галочку и переподключитесь.");
+    note(os,"App-Only TUN направляет выбранные приложения через их серверы. Если Windows не определит программу, туннель заблокирует соединение. После отключения туннеля эта защита перестаёт действовать.");
+    note(os,"Для прямого подключения Discord оставьте его EXE и папку вне списка. Голос и видео идут без прокси через виртуальный адаптер. Изменения применятся после переподключения.");
     auto *shell=new QCheckBox("«Добавить в Fluxy» в меню EXE и ярлыков");shell->setChecked(shellEnabled());os->addRow(shell);
     auto *key=new QKeySequenceEdit(QKeySequence(prefs.value("flux/appsKey").toString()));key->setMaximumSequenceLength(1);key->setClearButtonEnabled(true);os->addRow("Прокси приложений",key);
     if(auto *field=key->findChild<QLineEdit*>())field->setPlaceholderText(tr("Нажмите сочетание"));
@@ -953,7 +1143,10 @@ void AppProxyPanel::options(int tab){
     connect(star,&QPushButton::clicked,&d,[&]{auto id=server->currentData().toString();if(!stars.removeAll(id))stars<<id;prefs.setValue("flux/stars",stars);prefs.sync();reload();});
     connect(best,&QPushButton::clicked,&d,[&]{
         int fastest=-1;
-        for(auto row:rows)if(row.ms>0&&server->findData(row.id)>=0&&(fastest<0||row.ms<fastest)){fastest=row.ms;server->setCurrentIndex(server->findData(row.id));}
+        for(auto row:rows)if(row.ms>0&&server->findData(row.id)>=0){
+            int score=serverScore(row.id,row.ms);
+            if(fastest<0||score<fastest){fastest=score;server->setCurrentIndex(server->findData(row.id));}
+        }
         if(fastest<0)QMessageBox::information(&d,"Fluxy","Нет успешных тестов в списке.");
     });
     connect(use,&QPushButton::clicked,&d,[&]{
@@ -961,13 +1154,14 @@ void AppProxyPanel::options(int tab){
         if(state==Active){int id=server->currentData().toInt();d.reject();switchServer(id);return;}
         if(state==Idle&&Configs::dataStore->started_id<0){int id=server->currentData().toInt();d.reject();pendingServer=-1;retries=0;beginStart(id,false);}
     });
-    tabs->setCurrentIndex(tab);
+    row->insertWidget(0,Fluxy::settingsNavigation(tabs,heading,tab));
     auto *buttons=new QDialogButtonBox;box->addWidget(buttons);
-    auto *apply=buttons->addButton("Применить настройки",QDialogButtonBox::AcceptRole);
-    buttons->addButton("Закрыть",QDialogButtonBox::RejectRole);
+    auto *apply=buttons->addButton("Сохранить",QDialogButtonBox::AcceptRole);
+    apply->setObjectName("fluxApply");
+    buttons->addButton("Отмена",QDialogButtonBox::RejectRole);
     connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
     connect(apply,&QPushButton::clicked,&d,[&]{
-        if(trigger->currentIndex()>0&&primary->currentIndex()==0){tabs->setCurrentWidget(autoPage->parentWidget());QMessageBox::warning(&d,"Fluxy","Выберите сервер для запуска программы.");return;}
+        if(trigger->currentIndex()>0&&primary->currentIndex()==0){tabs->setCurrentIndex(automationIndex);QMessageBox::warning(&d,"Fluxy","Выберите сервер для запуска программы.");return;}
         auto sequence=key->keySequence();auto shortcut=sequence.toString();
         auto *ds=Configs::dataStore;
         if(!shortcut.isEmpty()&&(!(sequence[0].keyboardModifiers()&(Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier))||
@@ -981,8 +1175,9 @@ void AppProxyPanel::options(int tab){
         prefs.setValue("flux/backup",backup->currentData());prefs.setValue("flux/resume",resume->isChecked());
         prefs.setValue("flux/trigger",trigger->currentData());prefs.setValue("flux/triggerServer",primary->currentData());
         prefs.setValue("flux/engine",engine->currentData().toString());
+        prefs.setValue("flux/separateUdp",separateUdp->isChecked());
         bool newKey=prefs.value("flux/appsKey").toString()!=shortcut;prefs.setValue("flux/appsKey",shortcut);
-        prefs.sync();if(prefs.status()!=QSettings::NoError){QMessageBox::warning(&d,"Fluxy","Не удалось сохранить параметры.");return;}
+        prefs.sync();refreshEngine();if(prefs.status()!=QSettings::NoError){QMessageBox::warning(&d,"Fluxy","Не удалось сохранить параметры.");return;}
         if(newKey)window->RegisterHotkey(false);
         if(picked)window->findChild<QCheckBox*>("studioAccentToggle")->setChecked(false);
         qApp->setProperty("fluxMotion",motion->currentIndex());qApp->setProperty("fluxHoliday",holiday->isChecked());
@@ -990,8 +1185,7 @@ void AppProxyPanel::options(int tab){
         if(!motion->currentIndex()){
             for(auto *a:window->findChildren<QVariantAnimation*>("fluxMotion"))a->setCurrentTime(a->duration());
         }
-        if(recovering()){pendingServer=-1;setPhase(Idle,tr("Восстановление отменено при изменении настроек."));}
-        failures=0;
+        if(recovering() && !restoringCore){pendingServer=-1;setPhase(Idle,tr("Восстановление отменено при изменении настроек."));}
         d.accept();
         updateCompact(compact->isChecked());
         bool ok=applyBackdrop(window,mica->isChecked(),theme->currentIndex()==1);
@@ -1003,3 +1197,4 @@ void AppProxyPanel::options(int tab){
 
 #include <QPainter>
 #include "FluxExtras.inc"
+#include "FluxSafety.inc"

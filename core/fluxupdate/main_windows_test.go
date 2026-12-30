@@ -85,3 +85,49 @@ func TestInvalidArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCoreNameTransition(t *testing.T) {
+	for _, cores := range [][]string{{"FluxyCore.exe"}, {"nekobox_core.exe"}, {"nekobox_core.exe", "FluxyCore.exe"}} {
+		t.Run(cores[0]+fmt.Sprint(len(cores)), func(t *testing.T) {
+			stage := t.TempDir()
+			p := filepath.Join(t.TempDir(), "release.zip")
+			f, err := os.Create(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			z := zip.NewWriter(f)
+			files := []string{"Fluxy.exe", "FluxyUpdate.exe", "xray.exe", "platforms/qwindows.dll", "Qt6Core.dll", "WinDivert.dll", "WinDivert64.sys"}
+			for _, name := range append(files, cores...) {
+				if _, err := z.Create("Fluxy/" + name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := z.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names, err := unpack(p, fmt.Sprintf("%x", sha256.Sum256(raw)), stage)
+			if len(cores) > 1 {
+				if err == nil {
+					t.Fatal("duplicate core accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(stage, "FluxyCore.exe")); err != nil {
+				t.Fatal(err)
+			}
+			if len(names) != len(files)+1 || names[len(names)-1] != "Fluxy.exe" {
+				t.Fatalf("unexpected installation order %v", names)
+			}
+		})
+	}
+}

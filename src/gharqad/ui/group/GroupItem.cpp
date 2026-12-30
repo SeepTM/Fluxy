@@ -17,6 +17,7 @@
 #include <QVBoxLayout>
 #include <QLabel>
 #include <nekobox/ui/mainwindow_interface.h>
+#include <nekobox/ui/mainwindow.h>
 
 #include <QDialogButtonBox>
 
@@ -215,13 +216,13 @@ void GroupItem::refresh_data() {
 }
 
 void GroupItem::on_update_sub_clicked() {
-    if (this->ent->is_subscription) {
-        auto ent = this->ent->getExtra();
-        QString url = ent->url;
-
-        Subscription::groupUpdater->AsyncUpdate(GetMainWindow()->post_update_job,
-        url, &chooseUpdateGroup, ent->id);
-    }
+    extern bool mw_sub_updating;
+    auto *window = GetMainWindow();
+    if (!window || !ent || !ent->is_subscription || mw_sub_updating) return;
+    mw_sub_updating = true;
+    Subscription::groupUpdater->AsyncUpdateGroup(ent, window->post_update_job, &chooseUpdateGroup, [] {
+        runOnUiThread([] { mw_sub_updating = false; });
+    });
 }
 
 void GroupItem::on_edit_clicked() {
@@ -241,6 +242,7 @@ void GroupItem::on_remove_clicked() {
     if (Configs::profileManager->groups.size() <= 1) return;
     if (!Configs::windowSettings->ask_delete || (QMessageBox::question(this, tr("Confirmation"), tr("Remove %1?").arg(ent->name)) ==
         QMessageBox::StandardButton::Yes)) {
+        if (!GetMainWindow()->prepareGroupRemoval(ent->id)) return;
         Configs::profileManager->DeleteGroup(ent->id);
         MW_dialog_message(Dialog_DialogManageGroups, "refresh-1");
         delete item;

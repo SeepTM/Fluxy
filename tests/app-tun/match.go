@@ -7,7 +7,11 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/route/rule"
+	tun "github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/json"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+	"net/netip"
 	"os"
 	"sort"
 	"syscall"
@@ -23,6 +27,33 @@ func must(e error) {
 
 var timer = syscall.NewLazyDLL("kernel32.dll").NewProc("QueryPerformanceCounter")
 
+type offlineHandler struct{}
+
+func (offlineHandler) NewPacketConnectionEx(context.Context, N.PacketConn, M.Socksaddr, M.Socksaddr, N.CloseHandlerFunc) {}
+
+// One client socket, two media ports and a second host. Count synchronous
+// route preparations, including a repeat packet for the first peer.
+func checkMediaSessions(in option.TunInboundOptions) {
+	prepared := 0
+	nat := tun.NewUDPNat(tun.UDPNatOptions{
+		Handler: offlineHandler{}, Timeout: time.Minute,
+		Mapping: tun.NATMapping(in.UDPMapping), Filtering: tun.NATFiltering(in.UDPFiltering),
+		Prepare: func(M.Socksaddr, M.Socksaddr, any) (bool, context.Context, N.PacketWriter, N.CloseHandlerFunc) {
+			prepared++
+			return true, context.Background(), nil, nil
+		},
+	})
+	must(nat.Start())
+	defer nat.Close()
+	src := M.Socksaddr{Addr: netip.MustParseAddr("192.0.2.1"), Port: 42000}
+	for _, peer := range []string{"198.51.100.1:50000", "198.51.100.1:50001", "198.51.100.2:50000", "198.51.100.1:50000"} {
+		nat.NewPacket([][]byte{{1}}, src, M.ParseSocksaddr(peer), nil)
+	}
+	if prepared != 3 {
+		panic(fmt.Sprintf("expected 3 media sessions, got %d", prepared))
+	}
+}
+
 func ticks() int64 { var n int64; timer.Call(uintptr(unsafe.Pointer(&n))); return n }
 func main() {
 	var freq int64
@@ -37,9 +68,12 @@ func main() {
 			raw, e := os.ReadFile(file)
 			must(e)
 			must(json.UnmarshalContext(context.Background(), raw, &input))
+			if input.Tun.Stack == "mixed" && !general {
+				checkMediaSessions(input.Tun)
+			}
 			var rules, dns []adapter.Rule
 			for _, spec := range input.Rules {
-				if !general && (spec.Type == "logical" || len(spec.DefaultOptions.Network) > 0) {
+				if !general && (spec.Type == "logical" && spec.LogicalOptions.Action == "route" || len(spec.DefaultOptions.Network) > 0) {
 					continue
 				}
 				r, e := rule.NewRule(context.Background(), nil, spec, true)
@@ -62,7 +96,7 @@ func main() {
 				}
 				m.Destination.Port = uint16(1024 + i%50000)
 				path, want := "C:\\Other\\Voice.exe", "direct"
-				switch (i / 2) % 10 {
+				switch (i / 2) % 20 {
 				case 0:
 					path, want = "C:\\Apps\\Browser.exe", "proxy"
 				case 1:
@@ -74,13 +108,10 @@ func main() {
 				case 4:
 					path = "C:\\Apps-old\\Other.exe"
 				case 5:
-					path = "C:\\Outside\\Temp.exe"
+					path = "C:\\Users\\Test\\Discord\\app-1.0.0\\Discord.exe"
 				case 6:
-					path = ""
+					path, want = "", "reject"
 					unknown++
-					if general && m.Network == "udp" {
-						want = "proxy"
-					}
 				case 7:
 					m.Destination.Port = 53
 					want = "dns-direct"
@@ -93,6 +124,34 @@ func main() {
 					if general && m.Network == "udp" {
 						want = "proxy"
 					}
+				case 10:
+					path, want = "C:\\Apps\\Discord.exe", "proxy"
+				case 11:
+					path = "C:\\Users\\Test\\DiscordCanary\\DiscordCanary.exe"
+					m.Destination.Port = 50000
+				case 12:
+					path, want = "C:\\DiscordPTB.exe", "dns-direct"
+					m.Destination.Port = 53
+				case 13:
+					path, want = "", "reject"
+					m.ProcessInfo = &adapter.ConnectionOwner{ProcessID: 100}
+				case 14:
+					path, want = "", "reject"
+					m.Destination.Port = 53
+				case 15:
+					path, want = "C:\\Apps\\Browser.exe", "proxy"
+					m.Destination.Port = 50000
+				case 16:
+					path, want = "C:\\Apps\\Work\\SKIP.exe", "direct"
+					m.Destination.Port = 50000
+				case 17:
+					path, want = "C:\\Apps\\Work\\Skip.exe", "dns-direct"
+					m.Destination.Port = 53
+				case 18:
+					path, want = "C:\\Windows\\System32\\svchost.exe", "dns-remote"
+					m.Destination.Port = 53
+				case 19:
+					path, want = "C:\\Apps\\Work\\Skip.exe.bak", "z-work"
 				}
 				if path != "" {
 					m.ProcessInfo = &adapter.ConnectionOwner{ProcessPath: path}
@@ -110,6 +169,8 @@ func main() {
 						continue
 					case *rule.RuleActionRoute:
 						got = a.Outbound
+					case *rule.RuleActionReject:
+						got = "reject"
 					case *rule.RuleActionHijackDNS:
 						got = "dns-remote"
 						for _, d := range dns {
@@ -135,7 +196,7 @@ func main() {
 						selected++
 					}
 					if wrong < 3 {
-						fmt.Println("case", (i/2)%10, m.Network, got, "expected", want)
+						fmt.Println("case", (i/2)%20, m.Network, got, "expected", want)
 					}
 				}
 			}

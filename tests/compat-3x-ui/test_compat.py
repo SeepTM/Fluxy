@@ -32,6 +32,7 @@ def main():
     fields += function(stream, 'QMap<QString, QString> GetHeaderPairs(')
     code = read('tests/ech-share-links/support.hpp').replace('STREAM_FIELDS', fields)
     code = '#include <nekobox/configs/XrayRuntime.hpp>\n#include <QDir>\n#include <QFile>\n#include <QMap>\n#include <QJsonArray>\n#include <QJsonDocument>\n#include <QJsonObject>\n' + code
+    code += '\nvoid MW_show_log(const QString &) {}\n'
     code = code.replace('QString utlsFingerprint = "firefox";',
                         'QString utlsFingerprint = "firefox", log_level = "warning"; bool skip_cert = false;')
     entity = 'struct ProxyEntity { QString name, serverAddress; int serverPort = -1; };'

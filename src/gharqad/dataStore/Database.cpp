@@ -1129,6 +1129,9 @@ bool ProfileManager::AddProfileBatch(
 
 bool ProfileManager::AddProfileBatch(
     const QList<std::shared_ptr<ProxyEntity>> &ents, int gid, bool waitForSave) {
+  // Validate the entire batch before allocating IDs or mutating the cache.
+  for (const auto &ent : ents)
+    if (!ent) return false;
   gid = gid < 0 ? dataStore->current_group : gid;
   auto group = GetGroup(gid);
   if (group == nullptr)
@@ -1388,18 +1391,15 @@ void ProfileManager::DeleteGroup(int gid) {
 void ProfileManager::BatchDeleteGroups(const QList<int> & ids) {
   QSet<int> to_drop;
   for (int gid : ids){
+    auto group = GetGroup(gid);
+    if (!group || group->profiles.contains(dataStore->started_id)) continue;
+    BatchDeleteProfiles(group->profiles, gid);
     groupsTabOrder.removeAll(gid);
     to_drop << gid;
     groups.erase(gid);
   }
   if (to_drop.size() > 0){
    runOnNewThread([=, this] {
-      for (int gid : to_drop){
-       auto group = GetGroup(gid);
-       if (group != nullptr){
-        BatchDeleteProfiles(group->profiles, gid);
-       }
-      }
       lock();
       for (int gid : to_drop){
        Configs::databaseManager->Drop(Groups, gid);

@@ -4,18 +4,19 @@
 #include <nekobox/ui/FluxRoutes.hpp>
 #include <algorithm>
 namespace FluxRoutes {
-inline void tuneAppInbound(QJsonObject &in){
-    in["auto_route"]=true;in["strict_route"]=false;
+inline void tuneAppInbound(QJsonObject &in, bool separateUdp=true){
+    in["auto_route"]=true;in["strict_route"]=true;
     // The Windows release includes gVisor. Mixed keeps system TCP and
     // reassembles IPv4 UDP fragments instead of dropping them in System.
     in["stack"]="mixed";in["mtu"]=1500;
-    in["udp_mapping"]="endpoint_independent";
+    // Voice and video can reuse one local socket for different peers.
+    // Resolve the route for each peer instead of reusing the first one.
+    in["udp_mapping"]=separateUdp ? "address_and_port_dependent" : "endpoint_independent";
     in["udp_filtering"]="endpoint_independent";
     in["udp_timeout"]="5m";
-    auto exclude=in["route_exclude_address"].toArray();
-    for(const auto cidr:{"10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","224.0.0.0/4"})
-        if(!exclude.contains(cidr))exclude.append(cidr);
-    in["route_exclude_address"]=exclude;
+    // Global VPN exclusions would bypass process matching for every app.
+    in.remove("route_exclude_address");
+    in.remove("route_exclude_address_set");
 }
 struct AppDestination {QString path,tag;bool folder;};
 inline QJsonArray appPaths(QList<AppDestination> targets){
@@ -35,24 +36,54 @@ inline QJsonArray appPaths(QList<AppDestination> targets){
     }
     return result;
 }
-inline void addAppRoutes(QJsonArray &rules,const QJsonArray &paths){
+inline QJsonObject discordMatch(){
+    return {{"inbound",QJsonArray{"tun-in"}},{"process_path_regex",QJsonArray{
+        QStringLiteral(R"((?i)(^|[\\/])discord(ptb|canary|development)?\.exe$)")}}};
+}
+inline QJsonObject excludedApps(const QStringList &paths,bool dns){
+    QJsonArray patterns;
+    for(auto &path:paths)patterns+=pathRegex(path,false);
+    QJsonObject rule{{"inbound",QJsonArray{"tun-in"}},{"action","route"},{"process_path_regex",patterns}};
+    if(dns)rule["server"]="dns-direct";else rule["outbound"]="direct";
+    return rule;
+}
+inline void addAppRoutes(QJsonArray &rules,const QJsonArray &paths,const QStringList &exceptions={}){
+    auto discord=discordMatch();
+    discord["action"]="route";discord["outbound"]="direct";
+    rules.prepend(discord);
+    for(auto i=paths.size();i>0;--i)rules.prepend(paths.at(i-1));
+    if(!exceptions.isEmpty())rules.prepend(excludedApps(exceptions,false));
     // DNS is already identified by the TUN DNS endpoint or destination
     // port. Do not read the initial payload of every other application.
     rules.prepend(QJsonObject{{"inbound",QJsonArray{"tun-in"}},{"port",53},{"action","hijack-dns"}});
     rules.prepend(QJsonObject{{"inbound",QJsonArray{"tun-in"}},{"protocol","dns"},{"action","hijack-dns"}});
-    for(const auto &r:paths)rules.append(r);
+    // Missing ownership cannot distinguish an unselected app from a selected
+    // one. Keep this guard ahead of transport, direct and user rules.
+    rules.prepend(QJsonObject{{"type","logical"},{"mode","and"},{"action","reject"},
+        {"rules",QJsonArray{
+            QJsonObject{{"inbound",QJsonArray{"tun-in"}},{"network",QJsonArray{"tcp","udp"}}},
+            QJsonObject{{"process_path_regex",QJsonArray{".+"}},{"invert",true}}
+        }}});
     // Retain the existing compatibility rule, after explicitly selected paths.
     rules.append(QJsonObject{{"inbound",QJsonArray{"tun-in"}},
         {"process_name",QJsonArray{"winws.exe","winws2.exe","goodbyedpi.exe"}},
         {"action","route"},{"outbound","direct"}});
 
 }
-inline void addAppDns(QJsonArray &rules,const QJsonArray &paths){
-    // Keep unidentified system resolvers on the configured DNS policy.
-    for(const auto &item:paths){
-        auto rule=item.toObject();rule.remove("outbound");rule["server"]="dns-remote";
-        rules.append(rule);
+inline void addAppDns(QJsonArray &rules,const QJsonArray &paths,const QStringList &exceptions={}){
+    // The Windows DNS client may own the socket on behalf of any app.
+    // A service-owned query cannot safely be classified as unselected.
+    rules.prepend(QJsonObject{{"inbound",QJsonArray{"tun-in"}},
+        {"process_path_regex",QJsonArray{QStringLiteral(R"((?i)(^|[\\/])svchost\.exe$|(?i)^system$)")}},
+        {"action","route"},{"server","dns-remote"}});
+    auto discord=discordMatch();
+    discord["action"]="route";discord["server"]="dns-direct";
+    rules.prepend(discord);
+    for(int i=paths.size();i>0;--i){
+        auto rule=paths.at(i-1).toObject();rule.remove("outbound");rule["server"]="dns-remote";
+        rules.prepend(rule);
     }
+    if(!exceptions.isEmpty())rules.prepend(excludedApps(exceptions,true));
     rules.append(QJsonObject{{"inbound",QJsonArray{"tun-in"}},{"process_path_regex",QJsonArray{".+"}},
                              {"action","route"},{"server","dns-direct"}});
 }

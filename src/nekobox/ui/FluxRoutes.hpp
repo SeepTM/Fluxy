@@ -20,25 +20,31 @@ inline QString pathRegex(const QString &path,bool isDir){
  return isDir?QStringLiteral("(?i)^")+escaped+QStringLiteral("[\\\\/].*$"):QStringLiteral("(?i)^")+escaped+QStringLiteral("$");
 }
 struct Plan {
+ QString tunAlias;
+ QStringList exclusions;
  QMap<QString,int> ids;
  QMap<int,int> ports;
  bool children=false;
  bool tunMode=false;
+ bool separateUdp=true;
  QString tag(int id)const{return "flux-app-"+QString::number(ports.value(id));}
  int port(QString path)const{return ports.value(ids.value(normalized(path),-1),20868);}
  void index(){ports.clear();for(int id:ids)if(id>=0&&!ports.contains(id))ports[id]=20869+int(ports.size());}
  QJsonObject inbound(int id)const{return {{"tag",tag(id)},{"type","mixed"},{"listen","127.0.0.1"},{"listen_port",ports.value(id)}};}
  QJsonObject rule(int id,QString outbound)const{return {{"inbound",QJsonArray{tag(id)}},{"action","route"},{"outbound",outbound}};}
  QByteArray data()const{QJsonObject paths;for(auto i=ids.begin();i!=ids.end();++i)paths[i.key()]=i.value();
- return QJsonDocument(QJsonObject{{"children",children},{"tun",tunMode},{"paths",paths}}).toJson(QJsonDocument::Compact);}
+ return QJsonDocument(QJsonObject{{"children",children},{"tun",tunMode},{"separateUdp",separateUdp},{"paths",paths}}).toJson(QJsonDocument::Compact);}
  bool load(QByteArray data){auto obj=QJsonDocument::fromJson(data).object();auto paths=obj["paths"].toObject();ids.clear();
  if(paths.isEmpty()||paths.size()>1024)return false;
  for(auto k:paths.keys()){int id=paths[k].toInt(-2);if(id< -1||k!=normalized(k))return false;ids[k]=id;}
+ separateUdp=obj["separateUdp"].toBool(true);
  children=obj["children"].toBool();tunMode=obj["tun"].toBool();index();return ports.size()<=64;}
 };
-inline Plan make(const QStringList &paths,QSettings &settings){
+inline Plan make(const QStringList &paths,QSettings &settings,bool sessionTunMode){
  Plan p;p.children=settings.value("flux/children",false).toBool();
- p.tunMode=useTunEngine(settings);
+ p.tunMode=sessionTunMode;
+ if(sessionTunMode)p.exclusions=settings.value("flux/exclusions").toStringList();
+ p.separateUdp=settings.value("flux/separateUdp",true).toBool();
  for(auto path:paths){bool ok=false;int id=settings.value(key(path),-1).toInt(&ok);p.ids[normalized(path)]=ok?id:-2;}
  p.index();return p;
 }

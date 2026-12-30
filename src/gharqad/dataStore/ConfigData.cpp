@@ -215,12 +215,13 @@ namespace Configs {
       return std::get<QMap<EnumFieldName, Node>>(this->value).keys();
     }
 
-    KeyValueRange<QMap<EnumFieldName, Configs::Data::Node> &> Node::asKeyValueRange() const {
+    KeyValueRange<QMap<EnumFieldName, Configs::Data::Node>> Node::asKeyValueRange() const {
       QMap<EnumFieldName, Configs::Data::Node> map;
       if (isMap()){
         map = std::get<QMap<EnumFieldName, Node>>(this->value);
       } 
-      return ::asKeyValueRange(map);
+      // The range must own the implicitly shared map beyond this stack frame.
+      return ::asKeyValueRange(std::move(map));
     }
 
     int Node::toInt() const { return (int)toNumber(); };

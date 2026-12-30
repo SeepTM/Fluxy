@@ -43,6 +43,8 @@ class AutoTesterStartupThreadTests(unittest.TestCase):
             "bool ProxyAutoTester::isEnabled() const",
             "int ProxyAutoTester::getTestInterval() const",
         )
+        if "void ProxyAutoTester::ResetActiveHealth()" in source:
+            signatures += ("void ProxyAutoTester::ResetActiveHealth()",)
         bodies = "\n".join(function(source, signature) for signature in signatures)
         setup = function(read_source("src/gharqad/ui/mainwindow_rpc.cpp"), "void MainWindow::setup_rpc()")
         fixture = (HERE / "checks.cpp.in").read_text()

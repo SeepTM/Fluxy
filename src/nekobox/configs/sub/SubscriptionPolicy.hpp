@@ -20,6 +20,16 @@ inline bool buzzEndpoint(const QUrl &u) {
 inline bool allowDevice(bool global, bool denied, bool buzz, bool buzzConsent) {
     return !denied && (global || (buzz && buzzConsent));
 }
+inline QString hwidOrigin(QUrl url) {
+    if (!url.isValid() || url.scheme()!="https" || url.host().isEmpty() ||
+        !url.userInfo().isEmpty() || url.host()=="api.buzzz.ink" || url.host()=="app.buzzvps.com") return {};
+    if (url.port()==443) url.setPort(-1);
+    return url.toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment | QUrl::FullyEncoded);
+}
+inline bool ordinaryHwidAllowed(bool global, bool denied, const QString &scope, const QUrl &url) {
+    if (denied || scope=="off") return false;
+    return global || (!scope.isEmpty() && scope==hwidOrigin(url));
+}
 inline QMap<QString,QString> buzzHeaders(const QString &userAgent, const QByteArray &id,
                                         const QString &os, const QString &osVersion) {
     QMap<QString,QString> h{{"User-Agent",userAgent}};

@@ -20,6 +20,7 @@
 #define emit
 
 struct QString : std::string {
+  static QString number(int n) { return std::to_string(n); }
   using std::string::string;
   QString(const std::string &value) : std::string(value) {}
   bool isEmpty() const { return empty(); }
@@ -33,8 +34,14 @@ struct QString : std::string {
   }
 };
 using QByteArray = std::string;
+struct QUrl { explicit QUrl(const QString &) {} QString host() const { return "example.invalid"; } };
 template <typename T> struct QList : std::vector<T> {
   using std::vector<T>::vector;
+  QList operator+(const QList &other) const {
+    auto result=*this;
+    result.insert(result.end(),other.begin(),other.end());
+    return result;
+  }
   int size() const { return static_cast<int>(std::vector<T>::size()); }
   int count() const { return size(); }
   int length() const { return size(); }
@@ -127,7 +134,7 @@ inline void runOnUiThread(std::function<void()> job) {
   Fixture::guiQueue.push_back(std::move(job));
 }
 inline void MW_show_log(const QString &text) { Fixture::logs.push_back(text); }
-inline void MW_dialog_message(const char *, const char *) {}
+inline void MW_dialog_message(const char *, const QString &) {}
 inline QString chooseUpdateGroup(bool *, bool *, const QString &) {
   throw std::runtime_error("unexpected import chooser");
 }
@@ -135,7 +142,7 @@ inline QString chooseUpdateGroup(bool *, bool *, const QString &) {
 namespace Configs {
 struct ProxyEntity { int id = 0, gid = 1, latencyInt = 10; bool valid = true; };
 using Profile = std::shared_ptr<ProxyEntity>;
-struct GroupExtra { QString url = "https://example.invalid/subscription"; };
+struct GroupExtra { QString url = "https://example.invalid/subscription"; bool enable_custom_headers=false, enable_hwid=true; };
 struct Group {
   bool is_subscription = true;
   int id = 1;
@@ -161,6 +168,7 @@ struct ProfileManager {
   auto CurrentGroup() { return current; }
   static auto NewGroup() { return std::make_shared<Group>(); }
   void AddGroup(std::shared_ptr<Group> group) { current = group; }
+  void DeleteGroup(int id) { if(current && current->id==id)current.reset(); }
   void BatchDeleteProfiles(const QList<int> &ids) {
     for (int id : ids) {
       Fixture::deleted += id;
@@ -177,6 +185,7 @@ inline bool IsValid(Profile profile) {
   return profile->valid; // No core, RPC, or network is opened.
 }
 struct ProfileFilter {
+  static void KeepReferencedHops(const QList<Profile> &, QList<Profile> &) {} // No chains in this fixture.
   static void Uniq(const QList<Profile> &input, QList<Profile> &output, bool, bool) {
     output = input; // No duplicates in the duplicate-stage fixture.
   }
@@ -185,6 +194,7 @@ struct ProfileFilter {
 };
 }
 
+inline QList<Configs::Profile> ChainsOfOtherGroups(int) { return {}; }
 namespace Subscription {
 using PreFinish = std::function<void(std::shared_ptr<Configs::Group>)>;
 using Info = std::function<QString(bool *, bool *, const QString &)>;

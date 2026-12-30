@@ -259,9 +259,12 @@ static void loadTranslate(QString locale) {
 
 #ifdef Q_OS_WIN
 int nativeAppProxyWorkerMain(int argc, char **argv);
+int fluxGuardMain(int argc, char **argv);
 #endif
 int main(int argc, char **argv) {
 #ifdef Q_OS_WIN
+  if(argc==2 && QString::fromLocal8Bit(argv[1])=="--app-tun-guard")
+    return fluxGuardMain(argc,argv);
   if (argc > 1 && (QString::fromLocal8Bit(argv[1]) == "--app-proxy-worker" || QString::fromLocal8Bit(argv[1]) == "--app-proxy-selftest"))
     return nativeAppProxyWorkerMain(argc, argv);
 #endif
@@ -312,11 +315,18 @@ int main(int argc, char **argv) {
   Configs::dataStore->argv = QApplication::arguments();
 #ifdef Q_OS_WIN
   Configs::dataStore->flag_use_appdata = LaunchOptions::useAppData(Configs::dataStore->argv, true);
+  // The .19 updater only accepts the legacy filename in its transition ZIP.
+  const QDir runtime(QCoreApplication::applicationDirPath());
+  if (!runtime.exists("FluxyCore.exe") && runtime.exists("nekobox_core.exe") &&
+      !QFile::rename(runtime.filePath("nekobox_core.exe"),runtime.filePath("FluxyCore.exe"))) {
+    QMessageBox::critical(nullptr,"Fluxy","Не удалось переименовать ядро в FluxyCore.exe. Закройте старую копию Fluxy и повторите запуск.");
+    return 1;
+  }
   if (argc == 2 && Configs::dataStore->argv.at(1) == "--portable-selftest") {
     const QDir root(root_directory);
     return !Configs::dataStore->flag_use_appdata &&
            root.canonicalPath().compare(QDir(QCoreApplication::applicationDirPath()).canonicalPath(),Qt::CaseInsensitive)==0 &&
-           root.exists("Fluxy.exe") && root.exists("nekobox_core.exe") &&
+           root.exists("Fluxy.exe") && root.exists("FluxyCore.exe") &&
            root.exists("platforms/qwindows.dll") && root.exists("WinDivert64.sys") &&
            root.exists("WinDivert.dll") && root.exists("xray.exe") ? 0 : 1;
   }
@@ -353,7 +363,7 @@ int main(int argc, char **argv) {
   Configs::dataStore->flag_debug = true;
 #endif
   bool use_application_dir = true;
-  QApplication::setApplicationName("nekobox");
+  QApplication::setApplicationName("Fluxy");
   QApplication::setApplicationDisplayName("Fluxy");
 
   bool dir_success = true;
@@ -376,6 +386,8 @@ int main(int argc, char **argv) {
     loop_back_1:
       wd.setPath(
           QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation));
+      if (!wd.exists("settings") && wd.exists("../nekobox/settings"))
+        wd.setPath(QDir::cleanPath(wd.absoluteFilePath("../nekobox")));
     }
     use_application_dir = false;
   }
