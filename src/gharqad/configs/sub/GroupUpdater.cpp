@@ -13,9 +13,7 @@
 #include <nekobox/dataStore/Utils.hpp>
 #include <nekobox/dataStore/HTTPRequestHelper.hpp>
 #include <QUrl>
-#include <QCoreApplication>
-#include <QFile>
-#include <QUuid>
+#include <nekobox/configs/sub/SubscriptionId.hpp>
 #include <QSysInfo>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -28,21 +26,6 @@ GroupUpdater *groupUpdater = new GroupUpdater;
 
 static bool isBuzzHost(const QUrl &url) {
   return url.host() == "api.buzzz.ink" || url.host() == "app.buzzvps.com";
-}
-
-// A portable, provider-specific installation ID, independent of hardware IDs.
-static QByteArray buzzInstallationId() {
-  static QMutex mutex;
-  QMutexLocker lock(&mutex);
-  QFile file(QCoreApplication::applicationDirPath() + "/subscription-id");
-  if (file.open(QIODevice::ReadOnly)) {
-    const auto id = file.read(33).trimmed();
-    return id.size() == 32 && id == QByteArray::fromHex(id).toHex() ? id : QByteArray{};
-  }
-  const auto id = QUuid::createUuid().toByteArray(QUuid::Id128);
-  if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly) || file.write(id) != id.size() || !file.flush())
-    return {};
-  return id;
 }
 
 static void subscriptionError(const QString &reason) {
@@ -2299,6 +2282,7 @@ void GroupUpdater::Update(
     timer.start();
     cpr::Response reply;
     auto address=canonicalLink(content);
+    const auto userAgent=Configs::dataStore->GetUserAgent();
     QSet<QString> visited;
     for(;;){
       visited.insert(address);
@@ -2312,11 +2296,12 @@ void GroupUpdater::Update(
         if (!allowed) permissionHint = no_hwid
             ? QObject::tr(" В группе запрещён ID устройства. Проверьте настройки заголовков группы.")
             : QObject::tr(" Buzz может требовать ID. В меню «Подписки» разрешите «ID установки для Buzz» и повторите обновление.");
-        const auto id = allowed ? buzzInstallationId() : QByteArray{};
+        QByteArray id;
+        if (allowed) id = Configs::windowSettings ? buzzHwid(Configs::windowSettings->settings()) : buzzInstallationId();
         if (allowed && id.isEmpty())
           return subscriptionError(QObject::tr("Не удалось прочитать или сохранить ID установки рядом с Fluxy.exe."));
         Configs_network::BuildSession(endpoint.toString(QUrl::FullyEncoded), false, session,
-            buzzHeaders(NKR_DEFAULT_VERSION, id, QSysInfo::productType() == "windows" ? "Windows" : QSysInfo::productType(), QSysInfo::productVersion()));
+            buzzHeaders(userAgent, id, QSysInfo::productType() == "windows" ? "Windows" : QSysInfo::productType(), QSysInfo::productVersion()));
       } else {
         const bool allowed=allowDevice(Configs::dataStore->sub_send_hwid,no_hwid,false,false);
         auto safe=filteredHeaders(headers,false);
@@ -2326,7 +2311,7 @@ void GroupUpdater::Update(
              key=="proxy-authorization" || key.contains(':'))it=safe.erase(it);
           else ++it;
         }
-        safe.insert("User-Agent","Fluxy/" NKR_DEFAULT_VERSION);
+        safe.insert("User-Agent",userAgent);
         Configs_network::BuildSession(address, allowed, session, safe, array);
       }
       session.SetVerifySsl(cpr::VerifySsl{true});

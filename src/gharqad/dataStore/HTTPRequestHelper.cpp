@@ -10,6 +10,8 @@
 #include <string>
 
 #include <nekobox/dataStore/Configs.hpp>
+#include <nekobox/configs/sub/SubscriptionId.hpp>
+#include <nekobox/sys/Settings.h>
 #include <nekobox/global/DeviceDetailsHelper.hpp>
 #include <nekobox/ui/mainwindow.h>
 
@@ -72,8 +74,9 @@ void Configs_network::BuildSession(const QString &url, bool sendHwid, cpr::Sessi
     // HWID HEADERS
     // ------------------------
     cpr::Header headers;
-    if (sendHwid){        
-        for (auto [key, value]: asKeyValueRange(GetHWID(s->sub_custom_hwid_params))){
+    if (sendHwid){
+        const auto device = GetHWID(s->sub_custom_hwid_params);
+        for (auto [key, value]: asKeyValueRange(device)){
             headers[key.toStdString()] = value.toStdString();
         }
     }
@@ -88,7 +91,7 @@ void Configs_network::BuildSession(const QString &url, bool sendHwid, cpr::Sessi
 }
 
 
-QMap<QString, QString> Configs_network::GetHWID(const QString & sub_custom_hwid_params){
+QMap<QString, QString> Configs_network::GetHWID(const QString &sub_custom_hwid_params, bool useShared){
         auto d = GetDeviceDetails();
         QMap<QString, QString> headers;
 
@@ -124,6 +127,8 @@ QMap<QString, QString> Configs_network::GetHWID(const QString & sub_custom_hwid_
 
         if (!model.isEmpty())
             headers.insert("x-device-model", model);
+        if (useShared && Configs::windowSettings)
+            Subscription::applySharedHwid(headers, Configs::windowSettings->settings());
         return headers;
 }
 

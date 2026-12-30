@@ -226,7 +226,7 @@ namespace Configs {
         bool net_insecure = false;
 
         // Subscription
-        QString user_agent = ""; // set at main.cpp
+        QString user_agent; // Empty follows the current Fluxy version.
         bool sub_clear = false;
         int sub_auto_update = -30;
         bool sub_send_hwid = false;

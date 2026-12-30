@@ -36,6 +36,8 @@
 #include <nekobox/ui/setting/AppProxyPanel.h>
 #endif
 #include <nekobox/ui/PasteSubscription.hpp>
+#include <nekobox/ui/SubscriptionHwid.hpp>
+#include <nekobox/configs/sub/SubscriptionPolicy.hpp>
 #include <nekobox/ui/MainWindowState.hpp>
 #include <nekobox/ui/utils/MapListModel.hpp>
 #include <nekobox/ui/setting/shutdownoverlay.hpp>
@@ -1318,6 +1320,25 @@ MainWindow::MainWindow(QWidget *parent)
           runOnUiThread([]{mw_sub_updating=false;});
       });
     });
+    auto *hwid=menu->addAction(tr("HWID подписок…"));
+    connect(hwid,&QAction::triggered,this,[this]{
+      CHECK_SETTINGS_ACCESS_W
+      auto store=Configs::windowSettings->settings();
+      const auto group=Configs::profileManager->CurrentGroup();
+      const auto extra=group && group->is_subscription ? group->getExtra() : nullptr;
+      const bool buzz=extra && Subscription::buzzEndpoint(QUrl(extra->url));
+      QString permissionHint;
+      if(extra && extra->enable_custom_headers && !extra->enable_hwid)
+        permissionHint=tr("В выбранной группе отправка ID запрещена. Проверьте настройки заголовков группы.");
+      else if(!Configs::dataStore->sub_send_hwid && buzz && !store.value("flux/buzzId",false).toBool())
+        permissionHint=tr("Передача ID отключена. Включить: Подписки → ID установки для Buzz.");
+      else if(!Configs::dataStore->sub_send_hwid && !buzz)
+        permissionHint=tr("Для обычных подписок передача ID отключена. Включить: Настройки → Основные → Подписка → Отправить системные параметры.");
+      const auto automatic=buzz ? QString::fromLatin1(Subscription::buzzInstallationId(false))
+          : Configs_network::GetHWID(Configs::dataStore->sub_custom_hwid_params,false).value("x-hwid");
+      Fluxy::SubscriptionHwid dialog(this,store,automatic,buzz,permissionHint);
+      if(dialog.exec()==QDialog::Accepted)Fluxy::toast(this,tr("HWID сохранён. Обновите подписку."));
+    });
     auto *buzzId=menu->addAction(tr("ID установки для Buzz"));
     buzzId->setCheckable(true);
     connect(menu,&QMenu::aboutToShow,this,[buzzId]{
@@ -1331,7 +1352,7 @@ MainWindow::MainWindow(QWidget *parent)
         QMessageBox::information(this,"Buzz",tr("Передача ID разрешена в общих настройках подписок. Отключите её там, чтобы изменить разрешение для Buzz."));
         return;
       }
-      if(checked && QMessageBox::question(this,"Buzz",tr("При загрузке подписок Buzz отправлять только api.buzzz.ink постоянный ID установки, тип и версию ОС и тип устройства? Запрет группы имеет приоритет."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+      if(checked && QMessageBox::question(this,"Buzz",tr("При загрузке подписок Buzz отправлять на api.buzzz.ink ID установки или заданный общий HWID, тип и версию ОС и тип устройства? Запрет группы имеет приоритет."),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
       Configs::windowSettings->settings().setValue("flux/buzzId",checked);
       buzzId->setChecked(checked);
     });

@@ -1,5 +1,7 @@
 # Offline Windows regression checks
 
+For the standalone HWID dialog and persistence check, run `g++ -std=c++20 -Isrc tests/fluxy-switch/hwid.cpp -o hwid-test.exe $(pkg-config --cflags --libs Qt6Widgets)` in an MSYS2 UCRT64 shell, then `./hwid-test.exe`. It uses Qt's offscreen clipboard and a temporary settings file.
+
 Use a scratch build directory and an empty disposable copy of the Windows portable package. Never run these fixtures in an existing profile.
 
 1. From the repository root run `node tests/fluxy-switch/mock.cjs <scratch>/LocalMock.cpp`. The generator copies the production parser and replaces only the HTTP session builder and GET with a header recorder and an in-memory reply. It aborts if the expected GET seam changes.

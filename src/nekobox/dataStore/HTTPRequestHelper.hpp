@@ -17,7 +17,7 @@ namespace Configs_network {
         Head = 2
     };
 
-    QMap<QString, QString> GetHWID(const QString & sub_custom_hwid_params);
+    QMap<QString, QString> GetHWID(const QString &sub_custom_hwid_params, bool useShared = true);
 
     void BuildSession(const QString &url, bool sendHwid, cpr::Session& session, const QMap<QString, QString> &headerMap = {}, const QByteArray &payload = "");
 

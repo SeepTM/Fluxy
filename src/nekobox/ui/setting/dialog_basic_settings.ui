@@ -825,7 +825,24 @@
         </widget>
        </item>
        <item row="1" column="1">
-        <widget class="MyLineEdit" name="user_agent"/>
+         <widget class="QComboBox" name="user_agent">
+          <property name="editable">
+           <bool>true</bool>
+          </property>
+          <property name="insertPolicy">
+           <enum>QComboBox::InsertPolicy::NoInsert</enum>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1">
+         <widget class="QLabel" name="user_agent_hint">
+          <property name="text">
+           <string>Выберите вариант или введите свой текст. Очистите поле, чтобы вернуть Fluxy.</string>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
+         </widget>
        </item>
        <item row="3" column="1">
         <widget class="QCheckBox" name="sub_url_test">
@@ -894,7 +911,7 @@
        <item row="1" column="0">
         <widget class="QLabel" name="label_4">
          <property name="text">
-          <string>User Agent</string>
+           <string>Идентификатор приложения (User-Agent)</string>
          </property>
          <property name="indent">
           <number>20</number>
@@ -2296,13 +2313,6 @@ binary — 2026 — arbitrary byte-values format for Fluxy settings used as leve
    </item>
   </layout>
  </widget>
- <customwidgets>
-  <customwidget>
-   <class>MyLineEdit</class>
-   <extends>QLineEdit</extends>
-   <header>nekobox/ui/utils/MyLineEdit.h</header>
-  </customwidget>
- </customwidgets>
  <resources/>
  <connections>
   <connection>

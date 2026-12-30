@@ -4,6 +4,7 @@
 #undef main
 #include <nekobox/configs/sub/GroupUpdater.hpp>
 #include <nekobox/configs/sub/SubscriptionPolicy.hpp>
+#include <nekobox/configs/sub/SubscriptionId.hpp>
 #include <nekobox/ui/setting/ProfileSwitch.hpp>
 #include <QTemporaryDir>
 #include <nekobox/ui/PasteSubscription.hpp>
@@ -146,8 +147,12 @@ int main(int argc,char **argv){
     update();
     CHECK(applied && group->profiles.size()==1 && captured.size()==1 && captured["User-Agent"].startsWith("Fluxy/"));
     const auto ids=group->profiles;
+    dataStore->user_agent="Happ";
     update();
-    CHECK(applied && group->profiles==ids);
+    CHECK(applied && group->profiles==ids && captured["User-Agent"]=="Happ" && !captured.contains("x-hwid"));
+    dataStore->user_agent="bad\r\nX-Extra: header";
+    CHECK(dataStore->GetUserAgent()==dataStore->GetUserAgent(true));
+    dataStore->user_agent="Incy";
     group->name="Unchanged";
     const auto timestamp=group->getExtra()->sub_last_update;
     for(bool clear:{true,false}){
@@ -163,15 +168,24 @@ int main(int argc,char **argv){
     fixtureStatus=403;
     update();
     CHECK(!applied && captured["x-hwid"].size()==32 && group->profiles==ids);
+    auto originalBuzzId=captured["x-hwid"];
+    auto store=windowSettings->settings();
+    CHECK(saveSharedHwid(store,"Office-A_42"));
+    update();
+    CHECK(captured["x-hwid"]=="Office-A_42" && captured["x-device-model"]=="Desktop");
+    CHECK(captured["User-Agent"]=="Incy");
     update(true);
     CHECK(!applied && captured.size()==1);
     windowSettings->settings().setValue("flux/buzzId",false);
+    update();
+    CHECK(!captured.contains("x-hwid"));
+    CHECK(saveSharedHwid(store,{}));
     dataStore->sub_send_hwid=true;
     fixtureStatus=302;update(true);
     CHECK(!applied && captured.size()==1 && group->profiles==ids);
     update();
     auto id=captured.value("x-hwid");
-    CHECK(!applied && id.size()==32 && captured.size()==5 && group->profiles==ids);
+    CHECK(!applied && id==originalBuzzId && captured.size()==5 && group->profiles==ids);
     fixtureStatus=200;fixture=multi;update();
     CHECK(applied && captured["x-hwid"]==id && group->profiles.size()==3);
     update();
@@ -189,8 +203,10 @@ int main(int argc,char **argv){
     paste(source);
     CHECK(profileManager->groups.size()==initial);
     fixtureStatus=200;fixture=multi;
+    dataStore->user_agent="  Custom Client/2.0 (Windows)  ";
     paste("happ://add/"+source);
     CHECK(profileManager->groups.size()==initial+1 && !captured.contains("x-hwid"));
+    CHECK(captured["User-Agent"]=="Custom Client/2.0 (Windows)");
     const auto existing=profileManager->GetGroup(profileManager->groupsTabOrder.last());
     const auto original=existing->profiles;
     CHECK(original.size()==3);
@@ -199,6 +215,8 @@ int main(int argc,char **argv){
     requests.clear();redirects={"/next","/final"};
     paste(source);
     CHECK(requests.size()==3 && requests.last()=="https://feed.invalid/final" && existing->profiles==original);
+    CHECK(captured["User-Agent"]=="Custom Client/2.0 (Windows)");
+    dataStore->user_agent.clear();
     requests.clear();redirects={"https://other.invalid/new"};
     paste(source);
     CHECK(requests.size()==1 && existing->profiles==original);

@@ -3,12 +3,13 @@
 
 #include <3rdparty/qv2ray/v2/ui/widgets/editors/w_JsonEditor.hpp>
 #include <nekobox/configs/proxy/Preset.hpp>
+#include <nekobox/configs/sub/SubscriptionPolicy.hpp>
+#include <nekobox/ui/utils/MyLineEdit.h>
 #include <nekobox/ui/setting/ThemeManager.hpp>
 #include <nekobox/ui/setting/Icon.hpp>
 #include <nekobox/global/GuiUtils.hpp>
 #include <nekobox/dataStore/Configs.hpp>
 #include <nekobox/global/HTTPRequestHelperGui.hpp>
-#include <nekobox/global/DeviceDetailsHelper.hpp>
 #include <nekobox/dataStore/ResourceEntity.hpp>
 
 #include <QStyleFactory>
@@ -349,8 +350,14 @@ DialogBasicSettings::DialogBasicSettings(MainWindow *parent)
     connect(ui->sub_url_test, STATE_CHANGED, this, [=,this](const bool &c) {
         ui->sub_rm_unavailable->setEnabled(c);
     });
-    D_LOAD_STRING(user_agent)
-    ui->user_agent->setPlaceholderText(Configs::dataStore->GetUserAgent(true));
+    const auto defaultAgent = Configs::dataStore->GetUserAgent(true);
+    ui->user_agent->addItems({defaultAgent, "Happ", "Incy"});
+    ui->user_agent->setCompleter(nullptr);
+    ui->user_agent->lineEdit()->setClearButtonEnabled(true);
+    ui->user_agent->lineEdit()->setPlaceholderText(defaultAgent);
+    const auto agent = Configs::dataStore->GetUserAgent();
+    ui->user_agent->setCurrentIndex(ui->user_agent->findText(agent));
+    ui->user_agent->setEditText(agent);
     D_LOAD_BOOL(network_use_proxy);
     D_LOAD_BOOL(sub_clear)
     D_LOAD_BOOL(net_insecure)
@@ -361,13 +368,10 @@ DialogBasicSettings::DialogBasicSettings(MainWindow *parent)
     D_LOAD_BOOL(sub_rm_duplicates)
     D_LOAD_BOOL(sub_rm_unavailable)
     D_LOAD_INT_ENABLE(sub_auto_update, sub_auto_update_enable)
-    auto details = GetDeviceDetails();
-	ui->sub_send_hwid->setToolTip(
-        ui->sub_send_hwid->toolTip()
-            .arg(details.hwid.isEmpty() ? "N/A" : details.hwid,
-                details.os.isEmpty() ? "N/A" : details.os,
-                details.osVersion.isEmpty() ? "N/A" : details.osVersion,
-                details.model.isEmpty() ? "N/A" : details.model));
+    const auto device = Configs_network::GetHWID(Configs::dataStore->sub_custom_hwid_params);
+    ui->sub_send_hwid->setToolTip(ui->sub_send_hwid->toolTip().arg(
+        device.value("x-hwid", "N/A").toHtmlEscaped(), device.value("x-device-os", "N/A").toHtmlEscaped(),
+        device.value("x-ver-os", "N/A").toHtmlEscaped(), device.value("x-device-model", "N/A").toHtmlEscaped()));
 
     // Core
     ui->groupBox_core->setTitle(software_core_name);
@@ -469,6 +473,14 @@ DialogBasicSettings::~DialogBasicSettings() {
 }
 
 void DialogBasicSettings::accept() {
+    const auto userAgent = ui->user_agent->currentText().trimmed();
+    if (!Subscription::validUserAgent(userAgent)) {
+        ui->tabWidget->setCurrentWidget(ui->tab_3);
+        QMessageBox::warning(this, tr("Идентификатор приложения"),
+                             tr("Введите User-Agent одной строкой без управляющих символов."));
+        ui->user_agent->setFocus();
+        return;
+    }
     // Auto-testing
     D_SAVE_BOOL(auto_test_enable)
     Configs::dataStore->auto_test_interval_seconds = ui->auto_test_interval_seconds->value();
@@ -539,7 +551,7 @@ void DialogBasicSettings::accept() {
         TM_auto_update_subsctiption_Reset_Minute(0);
     }
 
-    D_SAVE_STRING(user_agent)
+    Configs::dataStore->user_agent = userAgent == Configs::dataStore->GetUserAgent(true) ? QString{} : userAgent;
     D_SAVE_BOOL(network_use_proxy)
 
     S_SAVE_BOOL(test_after_start)

@@ -6,6 +6,13 @@
 #include <QUrl>
 
 namespace Subscription {
+inline bool validUserAgent(const QString &value) {
+    for (const auto c : value) {
+        if (c.category() == QChar::Other_Control || c == QChar::LineSeparator || c == QChar::ParagraphSeparator)
+            return false;
+    }
+    return true;
+}
 inline bool buzzEndpoint(const QUrl &u) {
     return u.isValid() && u.scheme()=="https" && u.port(443)==443 &&
            u.userInfo().isEmpty() && u.host()=="api.buzzz.ink" && u.path().startsWith("/api/sub/");
@@ -13,9 +20,9 @@ inline bool buzzEndpoint(const QUrl &u) {
 inline bool allowDevice(bool global, bool denied, bool buzz, bool buzzConsent) {
     return !denied && (global || (buzz && buzzConsent));
 }
-inline QMap<QString,QString> buzzHeaders(const QString &version, const QByteArray &id,
+inline QMap<QString,QString> buzzHeaders(const QString &userAgent, const QByteArray &id,
                                         const QString &os, const QString &osVersion) {
-    QMap<QString,QString> h{{"User-Agent","Fluxy/"+version}};
+    QMap<QString,QString> h{{"User-Agent",userAgent}};
     if (!id.isEmpty()) {
         h.insert("x-hwid",QString::fromLatin1(id));
         h.insert("x-device-os",os);

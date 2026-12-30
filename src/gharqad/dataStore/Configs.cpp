@@ -5,6 +5,7 @@
 #include <nekobox/dataStore/DataStore.hpp>
 #include <nekobox/dataStore/DatabaseRocksDB.hpp>
 #include <nekobox/configs/proxy/Preset.hpp>
+#include <nekobox/configs/sub/SubscriptionPolicy.hpp>
 #include <nekobox/configs/proxy/AbstractBean.hpp>
 #include <nekobox/sys/Settings.h>
 #include <nekobox/global/keyvaluerange.h>
@@ -541,15 +542,13 @@ QByteArray hash = QCryptographicHash::hash(
     }
 
     QString DataStore::GetUserAgent(bool isDefault) const {
-        if (user_agent.isEmpty()) {
-            isDefault = true;
-        }
-        if (isDefault) {
-            QString version = SubStrBefore(NKR_VERSION, "-");
-            if (!version.contains(".")) version = "1.0.0";
-            return "nekobox/" + version + " (Prefer ClashMeta Format)";
-        }
-        return user_agent;
+        const auto value = user_agent.trimmed();
+        if (!isDefault && !value.isEmpty() && Subscription::validUserAgent(value)) return value;
+#ifdef NKR_DEFAULT_VERSION
+        return QStringLiteral("Fluxy/" NKR_DEFAULT_VERSION);
+#else
+        return QStringLiteral("Fluxy/") + NKR_VERSION;
+#endif
     }
 
     // preset routing
