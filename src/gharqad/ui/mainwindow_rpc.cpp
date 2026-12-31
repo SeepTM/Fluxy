@@ -932,7 +932,8 @@ void MainWindow::profile_start(int _id, bool do_not_test) {
 
 bool MainWindow::set_spmode_system_proxy(bool enable, bool save) {
 #ifdef Q_OS_WIN
-    if (enable && Configs::dataStore->app_proxy_mode) { QMessageBox::warning(this,tr("Прокси приложений"),tr("Сначала отключи прокси приложений.")); return false; }
+    if(enable&&deferGlobalMode(false))return false;
+    if(enable&&Configs::dataStore->spmode_vpn)set_spmode_vpn(false);
 #endif
     #ifndef USE_CPP_PROXY_CONFIGURATOR
     bool isok = true;

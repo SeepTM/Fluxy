@@ -1,11 +1,15 @@
 #include <nekobox/ui/setting/GuardSession.hpp>
+#include <nekobox/ui/setting/AppTunLaunch.hpp>
 #include <nekobox/ui/ServerQuality.hpp>
 #include <nekobox/ui/setting/AppChildren.hpp>
 #include <cassert>
+#include <QTemporaryDir>
+#include <nekobox/ui/FluxRoutes.hpp>
 #define FLUXY_CHANNEL_TEST
 #include "../../src/gharqad/ui/setting/GuardWorker.inc"
 
 struct Fake {
+    QString failureStage()const{return "проверка доступа";}
     bool sealed=false;
     DWORD arm(QStringList paths,QStringList exclusions,bool dns){
         return paths==QStringList{"папка с пробелами"}&&exclusions==QStringList{"Discord.exe"}&&dns?0:5;
@@ -24,6 +28,33 @@ int main(int argc,char **argv){
         return orphan?12:rc;
     }
     {
+        using namespace Fluxy;
+        for(int id:{-1,42}){
+            assert(startupMode({},true,id)==StartupMode::Idle);
+            assert(startupMode({"-tray"},false,id)==StartupMode::Idle);
+            assert(startupMode({"-tray","-deeplink"},true,id)==StartupMode::Idle);
+        }
+        assert(startupMode({"-tray","-portable"},true,42)==StartupMode::Apps);
+        assert(startupMode({"-tray"},true,-1)==StartupMode::Restore);
+        QTemporaryDir tmp;assert(tmp.isValid());
+        QSettings prefs(tmp.filePath("test.ini"),QSettings::IniFormat);
+        prefs.setValue(FluxRoutes::key("C:/A.exe"),123);
+        for(bool tun:{false,true}){
+            auto plan=FluxRoutes::sharedServer({"C:/A.exe","C:/B.exe"},prefs,tun);
+            assert(plan.ids.size()==2&&plan.ports.isEmpty()&&plan.tunMode==tun);
+            for(auto id:plan.ids)assert(id==-1);
+            assert(prefs.value(FluxRoutes::key("C:/A.exe")).toInt()==123);
+        }
+        assert(requestElevation(false,false,false,false,{}));
+        for(int i=1;i<16;i++)assert(!requestElevation(i&1,i&2,i&4,i&8,{}));
+        for(auto opt:{"-deeplink","-no-admin"})assert(!requestElevation(false,false,false,false,{opt}));
+        assert(elevationArguments(45,false,"",{"-tray","unknown"})=="-fluxy-elevated 45 -portable -tray");
+        assert(elevationArguments(7,true,"C:\\my profile",{})=="-fluxy-elevated 7 -appdata \"C:/my profile\"");
+        assert(elevationArguments(0,true,"",{}).isEmpty());
+        assert(elevationArguments(7,true,"bad\"path",{}).isEmpty());
+        GuardSession failed;
+        assert(failed.arm({}, {},false)==ERROR_ACCESS_DENIED);
+        assert(failed.failureStage()=="проверка доступа");
         GuardSession guard;
         assert(!guard.arm({"папка с пробелами"},{"Discord.exe"},true));
         assert(guard.bindTun("missing")&&!guard.hasTunnel());

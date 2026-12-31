@@ -31,20 +31,26 @@ class AppTunGuard {
     QSet<QString> excluded;
     QSet<QString> executables;
     QMap<QString,QByteArray> appIds;
+    QString stage;
     DWORD install(UINT64 luid){
         wchar_t name[]=L"Fluxy App TUN";
         FWPM_SESSION0 session{};
         session.flags=1; // FWPM_SESSION_FLAG_DYNAMIC
         session.txnWaitTimeoutInMSec=2000;
         HANDLE next=nullptr;
+        stage=QStringLiteral("открытие службы фильтрации Windows (WFP)");
         auto error=FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,&session,&next);
         if(error)return error;
         FWPM_SUBLAYER0 sub{};
         sub.subLayerKey=QUuid::createUuid();
         sub.displayData.name=name;
         sub.weight=0xffff;
+        stage=QStringLiteral("начало транзакции WFP");
         error=FwpmTransactionBegin0(next,0);
-        if(!error)error=FwpmSubLayerAdd0(next,&sub,nullptr);
+        if(!error){
+            stage=QStringLiteral("создание подуровня WFP");
+            error=FwpmSubLayerAdd0(next,&sub,nullptr);
+        }
         auto files=executables;
         const QString service=QDir::fromNativeSeparators(qEnvironmentVariable("SystemRoot","C:/Windows"))+"/System32/svchost.exe";
         if(protectDns)files.insert(service);
@@ -58,6 +64,7 @@ class AppTunGuard {
                 saved.data=reinterpret_cast<UINT8*>(i->data());
                 id=&saved;
             }else{
+                stage=QStringLiteral("определение пути %1").arg(QFileInfo(file).fileName());
                 error=FwpmGetAppIdFromFileName0(QDir::toNativeSeparators(file).toStdWString().c_str(),&id);
                 if(error)break;
                 if(id->size)appIds.insert(file,QByteArray(reinterpret_cast<const char*>(id->data),id->size));
@@ -91,6 +98,7 @@ class AppTunGuard {
                     port.conditionValue.uint16=53;
                 }
                 filter.filterCondition=conditions;
+                stage=QStringLiteral("установка фильтра WFP для %1").arg(QFileInfo(file).fileName());
                 error=FwpmFilterAdd0(next,&filter,nullptr,nullptr);
                 if(error)break;
             }
@@ -99,7 +107,10 @@ class AppTunGuard {
                 FwpmFreeMemory0(&allocation);
             }
         }
-        if(!error)error=FwpmTransactionCommit0(next);
+        if(!error){
+            stage=QStringLiteral("применение фильтров WFP");
+            error=FwpmTransactionCommit0(next);
+        }
         if(error){
             FwpmTransactionAbort0(next);
             FwpmEngineClose0(next);
@@ -117,6 +128,7 @@ public:
     Q_DISABLE_COPY(AppTunGuard)
     ~AppTunGuard(){if(engine)FwpmEngineClose0(engine);}
     bool hasTunnel() const {return bound;}
+    QString failureStage() const{return stage;}
     DWORD seal(){return bound?install(0):0;}
     int count() const{return executables.size();}
     DWORD arm(const QStringList &paths,const QStringList &exceptions={},bool dns=false){
@@ -125,6 +137,7 @@ public:
         return refresh(paths);
     }
     DWORD refresh(const QStringList &paths){
+        stage=QStringLiteral("проверка списка приложений");
         auto files=executables;
         auto add=[&](QString path){
             if(!excluded.contains(QDir::fromNativeSeparators(path).toCaseFolded()))files.insert(path);
@@ -148,6 +161,7 @@ public:
         return error;
     }
     DWORD bindTun(const QString &alias){
+        stage=QStringLiteral("поиск сетевого интерфейса App TUN");
         NET_LUID luid{};
         auto error=ConvertInterfaceAliasToLuid(alias.toStdWString().c_str(),&luid);
         if(error || !luid.Value)return error?error:ERROR_INVALID_DATA;

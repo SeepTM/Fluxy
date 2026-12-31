@@ -3,6 +3,7 @@
 #ifdef Q_OS_WIN
 #include "GuardWorker.inc"
 #include <nekobox/ui/setting/AppChildren.hpp>
+#include <nekobox/sys/windows/guihelper.h>
 #endif
 #include <nekobox/ui/setting/AppProxyPanel.h>
 #include <nekobox/ui/FluxRoutes.hpp>
@@ -14,6 +15,9 @@
 #include <nekobox/dataStore/DataStore.hpp>
 #include <nekobox/sys/Settings.h>
 #include <QMimeData>
+#include <QMouseEvent>
+#include <QKeyEvent>
+#include <QFileIconProvider>
 #include <QDragEnterEvent>
 #include <QInputDialog>
 #include <QFormLayout>
@@ -118,6 +122,8 @@ AppProxyPanel::AppProxyPanel(MainWindow *w): QWidget(w), window(w),history(QFile
             if(info.exists()) insertSelection(v.toString(),info.isDir());
         }
     }
+    for(auto path:Configs::windowSettings->settings().value("flux/disabledApps").toStringList())
+        if(insertSelection(path,QFileInfo(path).isDir()))list->item(list->count()-1)->setData(Qt::UserRole+4,true);
     connect(add,&QPushButton::clicked,this,[this]{
         const auto paths=QFileDialog::getOpenFileNames(this,tr("Выбор приложений"),{},tr("Программы (*.exe)"));
         for(const auto &p:paths) insertSelection(p,false);
@@ -170,7 +176,7 @@ AppProxyPanel::~AppProxyPanel() {
 
 QStringList AppProxyPanel::selection() const {
     QStringList paths;
-    for(int i=0;i<list->count();++i) paths.append(list->item(i)->data(PathRole).toString());
+    for(int i=0;i<list->count();++i) if(!list->item(i)->data(Qt::UserRole+4).toBool())paths.append(list->item(i)->data(PathRole).toString());
     return paths;
 }
 bool AppProxyPanel::insertSelection(const QString &path,bool directory) {
@@ -178,9 +184,10 @@ bool AppProxyPanel::insertSelection(const QString &path,bool directory) {
     if(!info.exists() || (directory?!info.isDir():(!info.isFile() || info.suffix().compare("exe",Qt::CaseInsensitive)))) return false;
     const auto p=cleanPath(info);
     if(prohibitedSelection(p,directory)) return false;
-    for(const auto &existing:selection()) if(equalPath(existing,p)) return false;
+    for(int i=0;i<list->count();++i)if(equalPath(list->item(i)->data(PathRole).toString(),p))return false;
     auto *item=new QListWidgetItem((directory?tr("Папка: "):tr("Приложение: "))+QDir::toNativeSeparators(p),list);
     item->setData(PathRole,p);
+    item->setIcon(QFileIconProvider().icon(info));
     item->setData(FolderRole,directory);
     if(Fluxy::animate(list))changeRows(false);
     item->setToolTip(directory?tr("Защита проверяет новые EXE в папке и подпапках каждые пять секунд."):QDir::toNativeSeparators(p));
@@ -189,12 +196,18 @@ bool AppProxyPanel::insertSelection(const QString &path,bool directory) {
 bool AppProxyPanel::writeSelection() {
     QJsonArray a;
     for(const auto &p:selection()) a.append(QDir::toNativeSeparators(p));
-    return writeFile(selectionPath(),QJsonDocument(a).toJson(QJsonDocument::Compact));
+    if(!writeFile(selectionPath(),QJsonDocument(a).toJson(QJsonDocument::Compact)))return false;
+    QStringList disabled;
+    for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole+4).toBool())
+        disabled<<list->item(i)->data(PathRole).toString();
+    Configs::windowSettings->settings().setValue("flux/disabledApps",disabled);
+    return true;
 }
 bool AppProxyPanel::validateSelection() {
-    if(list->count()==0){ status->setText(tr("Добавь хотя бы одно приложение или папку.")); return false; }
+    if(selection().isEmpty()){ status->setText(tr("Добавь хотя бы одно приложение или папку.")); return false; }
     for(int i=0;i<list->count();++i){
         auto *item=list->item(i);
+        if(item->data(Qt::UserRole+4).toBool())continue;
         const auto p=item->data(PathRole).toString();
         const bool directory=item->data(FolderRole).toBool();
         const QFileInfo f(p);
@@ -221,14 +234,20 @@ void AppProxyPanel::refreshEngine() {
 void AppProxyPanel::updateSelectionStatus() {
     const auto paths=selection();
     int folders=0;
-    for(int i=0;i<list->count();++i) if(list->item(i)->data(FolderRole).toBool()) ++folders;
+    for(int i=0;i<list->count();++i) if(!list->item(i)->data(Qt::UserRole+4).toBool()&&list->item(i)->data(FolderRole).toBool()) ++folders;
     QString message=tr("Приложений: %1 · Папок: %2").arg(paths.size()-folders).arg(folders);
     if((state==Active || state==WaitingWorker) && appliedSelection!=paths)
-        message+=tr(" · Список изменён. Нажми «Перезапустить», чтобы применить изменения.");
+        message+=paths.isEmpty()?tr(" · Действует прежний список. Нажмите «Отключить»."):
+            tr(" · Действует прежний список. Нажмите «Перезапустить» для применения.");
     selectionStatus->setText(message);
     const bool editable=state==Idle || state==Active;
     add->setEnabled(editable); addFolder->setEnabled(editable);
     findChild<QPushButton*>("studioAddProcess")->setEnabled(editable);
+    findChild<QPushButton*>("fluxPick")->setEnabled(editable);
+    remove->setVisible(editable&&!list->selectedItems().isEmpty());
+    start->setVisible(state==Idle&&!recovering());
+    stop->setVisible(state!=Idle||recovering());
+    restart->setVisible(state==Active&&appliedSelection!=paths&&!paths.isEmpty());
     remove->setEnabled(editable && !list->selectedItems().isEmpty());
     start->setEnabled(state==Idle && !recovering() && !paths.isEmpty());
     restart->setEnabled(state==Active && !paths.isEmpty());
@@ -321,7 +340,8 @@ bool AppProxyPanel::protectTun(const QStringList &paths,QString &alias){
     auto next=std::make_unique<GuardSession>();
     auto settings=Configs::windowSettings->settings();
     if(auto error=next->arm(paths,settings.value("flux/exclusions").toStringList(),settings.value("flux/guardDns",false).toBool())){
-        const auto message=tr("Не удалось включить защиту App TUN (Windows %1). Подключение отменено.").arg(error);
+        const auto message=tr("Не удалось включить защиту App TUN. Этап — %1. %2 (Windows %3). Подключение отменено.")
+            .arg(next->failureStage(),error==ERROR_ACCESS_DENIED?tr("Отказано в доступе"):tr("Ошибка")).arg(error);
         if(state==Idle)setPhase(Idle,message);
         else Fluxy::toast(window,message);
         return false;
@@ -343,16 +363,18 @@ void AppProxyPanel::beginStart(int id,bool automatic) {
     }
     if(!validateSelection()){setPhase(Idle,status->text());return;}
     auto *d=Configs::dataStore;
-    if(d->spmode_vpn || d->spmode_system_proxy || d->system_dns_set) {
-        if(automatic){setPhase(Idle,tr("Автоподключение пропущено из-за TUN, системного прокси или System DNS."));return;}
-        QMessageBox::warning(this,tr("Прокси приложений"),tr("Сначала отключи TUN, системный прокси и System DNS."));
-        return;
-    }
+    const bool conflict=d->spmode_vpn||d->spmode_system_proxy||d->system_dns_set;
+    if(conflict&&automatic){setPhase(Idle,tr("Автозапуск пропущен, уже выбран другой режим."));return;}
     auto prefs=Configs::windowSettings->settings();
     const bool tunMode=tunGuard || (restoringCore ? recoveryTunMode : FluxRoutes::useTunEngine(prefs));
+    if(id<0)id=window->selectedAppProfile();
+    if(id<0){setPhase(Idle,tr("Сначала выберите сервер."));return;}
     if(tunMode){
-        if(!window->get_elevated_permissions()){
-            setPhase(Idle,tr("Для запуска App-Only TUN нужны права администратора Windows.")); return;
+        // The guard inherits the client's token. An elevated core alone
+        // cannot give the separate WFP process permission to add filters.
+        if(!Windows_IsInAdmin()){
+            setPhase(Idle,tr("Для защиты App TUN нужны права администратора. Закройте Fluxy через трей, откройте снова и подтвердите запрос Windows."));
+            return;
         }
     } else {
         if(!QFileInfo::exists(folder()+"/WinDivert.dll") || !QFileInfo::exists(folder()+"/WinDivert64.sys")){
@@ -366,10 +388,12 @@ void AppProxyPanel::beginStart(int id,bool automatic) {
                "Другие приложения не выбираются автоматически. Уже открытые подключения могут потребовать перезапуска приложения."),
             QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
     }
-    auto plan=FluxRoutes::make(selection(),prefs,tunMode);
-    if(plan.ports.size()>64||plan.ids.values().contains(-2)){setPhase(Idle,tr("Проверьте правила серверов. Допускается до 64 разных серверов."));return;}
+    auto plan=FluxRoutes::sharedServer(selection(),prefs,tunMode);
     if(!tunGuard)setProperty("fluxChildren",QVariant());
     if(tunMode && !protectTun(selection()+FluxRoutes::appendChildren(plan,property("fluxChildren").toMap()),plan.tunAlias))return;
+    if(conflict&&!window->prepareAppMode()){
+        tunGuard.reset();setPhase(Idle,tr("Не удалось отключить предыдущий режим."));return;
+    }
     FluxRoutes::publish(plan);
     sessionTunMode=tunMode;
     manualStop=false;requestedProfile=id;window->setProperty("fluxError",false);
@@ -389,7 +413,7 @@ void AppProxyPanel::launchWorker() {
     if(!validateSelection()){ finishSession(status->text()); return; }
     closeWorkerHandle();
     token=QUuid::createUuid().toString(QUuid::WithoutBraces);
-    auto prefs=Configs::windowSettings->settings();auto plan=FluxRoutes::make(selection(),prefs,sessionTunMode);
+    auto prefs=Configs::windowSettings->settings();auto plan=FluxRoutes::sharedServer(selection(),prefs,sessionTunMode);
     if(plan.ports!=FluxRoutes::current().ports){finishSession(tr("Изменены серверы приложений. Подключитесь заново."));return;}
     auto raw=plan.data();
     if(!writeFile(folder()+"/FluxySession.json",raw)){finishSession(tr("Не удалось сохранить маршруты сеанса."));return;}
@@ -400,7 +424,7 @@ void AppProxyPanel::launchWorker() {
     auto path=executable.toStdWString(), argv=args.toStdWString(), dir=QDir::toNativeSeparators(folder()).toStdWString();
     SHELLEXECUTEINFOW info{};
     info.cbSize=sizeof(info); info.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC;
-    info.lpVerb=L"runas"; info.lpFile=path.c_str(); info.lpParameters=argv.c_str(); info.lpDirectory=dir.c_str(); info.nShow=SW_HIDE;
+    info.lpVerb=Windows_IsInAdmin()?L"open":L"runas"; info.lpFile=path.c_str(); info.lpParameters=argv.c_str(); info.lpDirectory=dir.c_str(); info.nShow=SW_HIDE;
     monitor.stop(); // The elevation prompt can dispatch nested timer events.
     if(!ShellExecuteExW(&info)){finishSession(tr("Запуск встроенного перехвата отменён или не удался (Windows: %1).").arg(GetLastError()));return;}
     workerHandle=info.hProcess;
@@ -528,7 +552,7 @@ void AppProxyPanel::requestRestart() {
     auto prefs=Configs::windowSettings->settings();
     if(sessionTunMode){
         const int id=requestedProfile>=0?requestedProfile:Configs::dataStore->started_id;
-        auto plan=FluxRoutes::make(selection(),prefs,sessionTunMode);
+        auto plan=FluxRoutes::sharedServer(selection(),prefs,sessionTunMode);
         if(plan.ports.size()>64||plan.ids.values().contains(-2)){Fluxy::toast(window,tr("Проверьте правила серверов."));return;}
         if(!prefs.value("flux/tunChildren").toBool())setProperty("fluxChildren",QVariant());
         if(!protectTun(selection()+FluxRoutes::appendChildren(plan,property("fluxChildren").toMap()),plan.tunAlias))return;
@@ -539,7 +563,7 @@ void AppProxyPanel::requestRestart() {
         window->profile_start(id,true);
         return;
     }
-    if(FluxRoutes::make(selection(),prefs,sessionTunMode).ports!=FluxRoutes::current().ports){
+    if(FluxRoutes::sharedServer(selection(),prefs,sessionTunMode).ports!=FluxRoutes::current().ports){
         Fluxy::toast(window,tr("Для смены серверов отключите и подключите приложения заново."));return;
     }
     signalStop(true);
@@ -622,7 +646,8 @@ void AppProxyPanel::tick(){
 #ifdef Q_OS_WIN
                 auto error=tunGuard?tunGuard->bindTun(FluxRoutes::current().tunAlias):ERROR_INVALID_HANDLE;
                 if(error){
-                    finishSession(tr("Не удалось привязать защиту к App TUN (Windows %1).").arg(error));
+                    finishSession(tr("Не удалось привязать защиту к App TUN. Этап — %1 (Windows %2).")
+                        .arg(tunGuard?tunGuard->failureStage():tr("запуск защиты")).arg(error));
                     return;
                 }
 #endif
@@ -781,13 +806,20 @@ void AppProxyPanel::changeRows(bool removing){
     if(removing)connect(a,&QVariantAnimation::finished,this,finish);
 }
 void AppProxyPanel::restoreSet(QStringList paths){
-    auto old=selection();list->clear();
-    for(auto path:paths)if(!insertSelection(path,QFileInfo(path).isDir())){
+    auto old=selection();
+    auto disabled=fluxPrefs().value("flux/disabledApps").toStringList();
+    auto rollback=[&]{
         list->clear();for(auto p:old)insertSelection(p,QFileInfo(p).isDir());
+        for(auto p:disabled)if(insertSelection(p,QFileInfo(p).isDir()))list->item(list->count()-1)->setData(Qt::UserRole+4,true);
+        updateSelectionStatus();
+    };
+    list->clear();
+    for(auto path:paths)if(!insertSelection(path,QFileInfo(path).isDir())){
+        rollback();
         Fluxy::toast(window,tr("Набор не применён. Проверьте пути."));return;
     }
     if(!writeSelection()){
-        list->clear();for(auto p:old)insertSelection(p,QFileInfo(p).isDir());
+        rollback();
         Fluxy::toast(window,tr("Не удалось сохранить набор."));
     }
     updateSelectionStatus();
@@ -814,6 +846,26 @@ void AppProxyPanel::addFromShell(QString path){
     if(box.exec()==QMessageBox::Yes)importFiles({path});
 }
 bool AppProxyPanel::eventFilter(QObject*obj,QEvent*e){
+    if((obj==list->viewport()&&e->type()==QEvent::MouseButtonPress)||(obj==list&&e->type()==QEvent::KeyPress)){
+        QListWidgetItem *item=nullptr;
+        if(obj==list){
+            auto *key=static_cast<QKeyEvent*>(e);
+            if(key->key()==Qt::Key_Space&&!key->isAutoRepeat())item=list->currentItem();
+        }else{
+            auto *mouse=static_cast<QMouseEvent*>(e);
+            auto pos=mouse->position().toPoint();
+            if(mouse->button()==Qt::LeftButton&&pos.x()>list->viewport()->width()-66)item=list->itemAt(pos);
+        }
+        if(item&&!item->isHidden()){
+            if(state!=Idle&&state!=Active)return true;
+            const bool disabled=item->data(Qt::UserRole+4).toBool();
+            item->setData(Qt::UserRole+4,!disabled);
+            if(!writeSelection()){
+                item->setData(Qt::UserRole+4,disabled);Fluxy::toast(window,tr("Не удалось сохранить выбор"));
+            }
+            updateSelectionStatus();return true;
+        }
+    }
     if(e->type()==QEvent::DragEnter||e->type()==QEvent::Drop){
         auto *drop=static_cast<QDropEvent*>(e);QStringList files;
         for(auto url:drop->mimeData()->urls())if(url.isLocalFile()&&(url.path().endsWith(".exe",Qt::CaseInsensitive)||url.path().endsWith(".lnk",Qt::CaseInsensitive)))files<<url.toLocalFile();
@@ -1004,7 +1056,8 @@ void AppProxyPanel::optionsSetup(){
     connect(window->findChild<QPushButton*>("fluxStats"),&QPushButton::clicked,this,[this]{safetyDialog(true);});
     connect(window->findChild<QPushButton*>("fluxSecurity"),&QPushButton::clicked,this,[this]{safetyDialog(false);});
     connect(&smart,&QTimer::timeout,this,&AppProxyPanel::safetyTick);
-    connect(window->findChild<QPushButton*>("fluxOptions"),&QPushButton::clicked,this,[this]{options();});
+    auto *optionLink=window->findChild<QPushButton*>("fluxOptions");
+    connect(optionLink,&QPushButton::clicked,this,[this,optionLink]{options(optionLink->property("section").toInt());});
     QTimer::singleShot(0,this,[this]{updateCompact(fluxPrefs().value("flux/compact",false).toBool());});
     connect(&smart,&QTimer::timeout,this,&AppProxyPanel::smartTick);smart.start(2000);
 }
@@ -1025,13 +1078,13 @@ bool applyBackdrop(QWidget *w,bool on,bool light){
 }
 void AppProxyPanel::options(int tab){
     auto prefs=fluxPrefs();
-    QDialog d(window);d.setWindowTitle("Fluxy • Настройки приложений");
-    d.resize(QSize(900,620).boundedTo(d.screen()->availableGeometry().size()-QSize(40,70)));
-    auto *box=new QVBoxLayout(&d);box->setContentsMargins(18,18,18,16);box->setSpacing(14);
-    auto *row=new QHBoxLayout;row->setSpacing(14);box->addLayout(row,1);
-    auto *body=new QVBoxLayout;body->setSpacing(14);row->addLayout(body,1);
-    auto *heading=new QLabel;body->addWidget(heading);
-    auto *tabs=new QTabWidget;tabs->setObjectName("fluxSettingsTabs");body->addWidget(tabs,1);
+    const QStringList titles{"Внешний вид","Выбор сервера","Наборы программ","Подключение","Приложения"};
+    auto *d=StudioDesign::detail(window,titles.value(tab),false,false);
+    if(!d)return;
+    auto *body=new QVBoxLayout(d);body->setContentsMargins(0,0,0,0);
+    auto *tabs=new QStackedWidget;body->addWidget(tabs,1);
+    auto *hint=new QLabel("Изменения сохраняются автоматически");hint->setObjectName("studioHelp");
+    hint->setWordWrap(true);body->addWidget(hint);
     auto page=[tabs](QString name){
         auto *scroll=new QScrollArea;scroll->setObjectName("fluxSettingsPage");
         scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
@@ -1041,7 +1094,7 @@ void AppProxyPanel::options(int tab){
         auto *f=new QFormLayout(card);f->setSpacing(14);f->setContentsMargins(18,18,18,18);
         f->setRowWrapPolicy(QFormLayout::WrapLongRows);
         f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        scroll->setWidget(content);content->setAutoFillBackground(false);tabs->addTab(scroll,name);return f;
+        scroll->setWidget(content);content->setAutoFillBackground(false);scroll->setAccessibleName(name);tabs->addWidget(scroll);return f;
     };
     auto note=[](QFormLayout*f,QString text){auto*l=new QLabel(text);l->setObjectName("fluxHint");l->setWordWrap(true);l->setTextFormat(Qt::PlainText);f->addRow(l);return l;};
     auto choice=[](QFormLayout*f,QString name,QStringList items={}){
@@ -1056,12 +1109,7 @@ void AppProxyPanel::options(int tab){
     auto *motion=choice(look,"Анимации",{"Отключены","Мягкие","Полные"});motion->setCurrentIndex(Fluxy::motion());
     QColor color(prefs.value("flux/accent","#65e5bd").toString());
     auto *accent=new QPushButton(color.name());look->addRow("Акцент",accent);
-    bool picked=false;
     auto *presetColor=choice(look,"Палитра",{"Свой цвет","Mint","Lavender","Ocean","Rose","Sunset"});
-    connect(presetColor,&QComboBox::activated,&d,[&](int i){
-        if(i>0){color=QColor(QStringList{"","#65e5bd","#b6a4ff","#64bbff","#ff8eb6","#ffa16b"}.at(i));picked=true;accent->setText(color.name());}
-    });
-    connect(accent,&QPushButton::clicked,&d,[&]{auto c=QColorDialog::getColor(color,&d,"Цвет Fluxy");if(c.isValid()){picked=true;color=c;accent->setText(c.name());}});
     auto *mica=check(look,"Mica в Windows 11, если поддерживается","mica");
     auto *compact=check(look,"Компактное окно и узкая боковая панель","compact");
     auto *holiday=check(look,"Праздничная шапка круглый год","holiday");
@@ -1078,19 +1126,19 @@ void AppProxyPanel::options(int tab){
     auto *storeSet=new QPushButton("Сохранить текущие");auto *loadSet=new QPushButton("Применить");
     sets->addRow(storeSet,loadSet);
     note(sets,"Сохраняются выбранные EXE и папки. Применение заменяет список при отключённом прокси.");
-    auto presetKey=[&]{return "flux/set"+QString::number(preset->currentIndex());};
-    auto showSet=[&]{
+    auto presetKey=[preset]{return "flux/set"+QString::number(preset->currentIndex());};
+    auto showSet=[=,this]{auto prefs=fluxPrefs();
         members->clear();auto paths=prefs.value(presetKey()).toStringList();
         for(auto path:paths){auto *item=new QListWidgetItem(QFileInfo(path).fileName(),members);item->setToolTip(path);}
         loadSet->setEnabled(!paths.isEmpty()&&state==Idle);storeSet->setEnabled(hasSelection());
     };
-    connect(preset,&QComboBox::currentIndexChanged,&d,showSet);showSet();
-    connect(storeSet,&QPushButton::clicked,&d,[&]{
-        if(prefs.contains(presetKey())&&QMessageBox::question(&d,"Fluxy","Заменить сохранённый набор?")!=QMessageBox::Yes)return;
+    connect(preset,&QComboBox::currentIndexChanged,d,showSet);showSet();
+    connect(storeSet,&QPushButton::clicked,d,[=,this]{auto prefs=fluxPrefs();
+        if(prefs.contains(presetKey())&&QMessageBox::question(d,"Fluxy","Заменить сохранённый набор?")!=QMessageBox::Yes)return;
         prefs.setValue(presetKey(),selection());prefs.sync();showSet();
     });
-    connect(loadSet,&QPushButton::clicked,&d,[&]{if(state==Idle){restoreSet(prefs.value(presetKey()).toStringList());d.reject();}});
-    const int automationIndex=tabs->count();
+    connect(loadSet,&QPushButton::clicked,d,[=,this]{if(state==Idle){restoreSet(fluxPrefs().value(presetKey()).toStringList());StudioDesign::navigate(window,"apps");}});
+
     auto *autoPage=page("Автозапуск и резерв");
     auto *fastest=check(autoPage,"При автозапуске выбирать стабильный сервер","fastest");
     fastest->setToolTip("Без замеров используется заданный сервер. При восстановлении сохраняется прежний сервер.");
@@ -1113,13 +1161,13 @@ void AppProxyPanel::options(int tab){
         separateUdp->setEnabled(i==0);
     });
     note(os,"В App-Only TUN каждый адрес и порт получают отдельный сеанс. Если возникнут проблемы с играми или P2P, снимите галочку и переподключитесь.");
-    note(os,"App-Only TUN направляет выбранные приложения через их серверы. Если Windows не определит программу, туннель заблокирует соединение. После отключения туннеля эта защита перестаёт действовать.");
+    note(os,"App-Only TUN направляет выбранные приложения через выбранный сервер. Если Windows не определит программу, туннель заблокирует соединение. После отключения туннеля эта защита перестаёт действовать.");
     note(os,"Для прямого подключения Discord оставьте его EXE и папку вне списка. Голос и видео идут без прокси через виртуальный адаптер. Изменения применятся после переподключения.");
     auto *shell=new QCheckBox("«Добавить в Fluxy» в меню EXE и ярлыков");shell->setChecked(shellEnabled());os->addRow(shell);
     auto *key=new QKeySequenceEdit(QKeySequence(prefs.value("flux/appsKey").toString()));key->setMaximumSequenceLength(1);key->setClearButtonEnabled(true);os->addRow("Прокси приложений",key);
     if(auto *field=key->findChild<QLineEdit*>())field->setPlaceholderText(tr("Нажмите сочетание"));
     note(os,"Глобальное сочетание подключает или отключает приложения. Остальные команды доступны через «Горячие клавиши». В Windows 11 пункт Проводника может находиться в расширенном меню.");
-    auto stars=prefs.value("flux/stars").toStringList();
+    auto stars=std::make_shared<QStringList>(prefs.value("flux/stars").toStringList());
     struct Item{QString title;int id,ms;};QList<Item> rows;
     for(const auto &[gid,group]:Configs::profileManager->groups){
         if(!group||group->archive)continue;
@@ -1132,67 +1180,86 @@ void AppProxyPanel::options(int tab){
     }
     backup->setCurrentIndex(qMax(0,backup->findData(prefs.value("flux/backup",-1))));
     primary->setCurrentIndex(qMax(0,primary->findData(prefs.value("flux/triggerServer",-1))));
-    auto reload=[&]{
+    auto reload=[=,this]{
         auto initial=server->currentData();server->clear();
-        for(const auto &row:rows){bool fav=stars.contains(QString::number(row.id));if((fav||!favOnly->isChecked())&&row.title.contains(query->text().trimmed(),Qt::CaseInsensitive))server->addItem((fav?"★ ":"")+row.title,row.id);}
+        for(const auto &row:rows){bool fav=stars->contains(QString::number(row.id));if((fav||!favOnly->isChecked())&&row.title.contains(query->text().trimmed(),Qt::CaseInsensitive))server->addItem((fav?"★ ":"")+row.title,row.id);}
         if(server->findData(initial)>=0)server->setCurrentIndex(server->findData(initial));
         star->setEnabled(server->count());best->setEnabled(server->count());use->setEnabled(server->count()&&(state==Active||(hasSelection()&&state==Idle&&Configs::dataStore->started_id<0)));
     };
-    connect(server,&QComboBox::currentIndexChanged,&d,[&]{star->setText(stars.contains(server->currentData().toString())?"Убрать из избранного":"В избранное");});
-    connect(query,&QLineEdit::textChanged,&d,reload);connect(favOnly,&QCheckBox::toggled,&d,reload);reload();
-    connect(star,&QPushButton::clicked,&d,[&]{auto id=server->currentData().toString();if(!stars.removeAll(id))stars<<id;prefs.setValue("flux/stars",stars);prefs.sync();reload();});
-    connect(best,&QPushButton::clicked,&d,[&]{
+    connect(server,&QComboBox::currentIndexChanged,d,[=,this]{star->setText(stars->contains(server->currentData().toString())?"Убрать из избранного":"В избранное");});
+    connect(query,&QLineEdit::textChanged,d,reload);connect(favOnly,&QCheckBox::toggled,d,reload);reload();
+    connect(star,&QPushButton::clicked,d,[=,this]{auto id=server->currentData().toString();if(!stars->removeAll(id))*stars<<id;fluxPrefs().setValue("flux/stars",*stars);reload();});
+    connect(best,&QPushButton::clicked,d,[=,this]{
         int fastest=-1;
         for(auto row:rows)if(row.ms>0&&server->findData(row.id)>=0){
             int score=serverScore(row.id,row.ms);
             if(fastest<0||score<fastest){fastest=score;server->setCurrentIndex(server->findData(row.id));}
         }
-        if(fastest<0)QMessageBox::information(&d,"Fluxy","Нет успешных тестов в списке.");
+        if(fastest<0)QMessageBox::information(d,"Fluxy","Нет успешных тестов в списке.");
     });
-    connect(use,&QPushButton::clicked,&d,[&]{
+    connect(use,&QPushButton::clicked,d,[=,this]{
         if(server->currentIndex()<0)return;
-        if(state==Active){int id=server->currentData().toInt();d.reject();switchServer(id);return;}
-        if(state==Idle&&Configs::dataStore->started_id<0){int id=server->currentData().toInt();d.reject();pendingServer=-1;retries=0;beginStart(id,false);}
+        if(state==Active){int id=server->currentData().toInt();StudioDesign::navigate(window,"apps");switchServer(id);return;}
+        if(state==Idle&&Configs::dataStore->started_id<0){int id=server->currentData().toInt();StudioDesign::navigate(window,"apps");pendingServer=-1;retries=0;beginStart(id,false);}
     });
-    row->insertWidget(0,Fluxy::settingsNavigation(tabs,heading,tab));
-    auto *buttons=new QDialogButtonBox;box->addWidget(buttons);
-    auto *apply=buttons->addButton("Сохранить",QDialogButtonBox::AcceptRole);
-    apply->setObjectName("fluxApply");
-    buttons->addButton("Отмена",QDialogButtonBox::RejectRole);
-    connect(buttons,&QDialogButtonBox::rejected,&d,&QDialog::reject);
-    connect(apply,&QPushButton::clicked,&d,[&]{
-        if(trigger->currentIndex()>0&&primary->currentIndex()==0){tabs->setCurrentIndex(automationIndex);QMessageBox::warning(&d,"Fluxy","Выберите сервер для запуска программы.");return;}
+    tabs->setCurrentIndex(tab);
+    auto save=[=,this]{
+        auto prefs=fluxPrefs();
+        if(tab==3){
+            if(trigger->currentIndex()>0&&primary->currentIndex()==0){
+                hint->setText("Выберите сервер для запуска программы, чтобы сохранить правило.");return;
+            }
+            prefs.setValue("flux/fastest",fastest->isChecked());
+            prefs.setValue("flux/backup",backup->currentData());prefs.setValue("flux/resume",resume->isChecked());
+            prefs.setValue("flux/trigger",trigger->currentData());prefs.setValue("flux/triggerServer",primary->currentData());
+        }
+        if(tab==4){
         auto sequence=key->keySequence();auto shortcut=sequence.toString();
         auto *ds=Configs::dataStore;
         if(!shortcut.isEmpty()&&(!(sequence[0].keyboardModifiers()&(Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier))||
             QStringList{ds->hotkey_mainwindow,ds->hotkey_group,ds->hotkey_route,ds->hotkey_system_proxy_menu,ds->hotkey_toggle_system_proxy}.contains(shortcut))){
-            QMessageBox::warning(&d,"Fluxy","Выберите свободное сочетание с Ctrl, Alt или Win.");return;
+            QMessageBox::warning(d,"Fluxy","Выберите свободное сочетание с Ctrl, Alt или Win.");return;
         }
-        if(shell->isChecked()!=shellEnabled()&&!configureShell(shell->isChecked())){QMessageBox::warning(&d,"Fluxy","Не удалось изменить меню Проводника.");return;}
-        prefs.setValue("flux/motion",motion->currentIndex());prefs.setValue("flux/accent",color.name());prefs.setValue("flux/light",theme->currentIndex()==1);
-        prefs.setValue("flux/holiday",holiday->isChecked());prefs.setValue("flux/compact",compact->isChecked());prefs.setValue("flux/mica",mica->isChecked());
-        prefs.setValue("flux/fastest",fastest->isChecked());
-        prefs.setValue("flux/backup",backup->currentData());prefs.setValue("flux/resume",resume->isChecked());
-        prefs.setValue("flux/trigger",trigger->currentData());prefs.setValue("flux/triggerServer",primary->currentData());
+        if(shell->isChecked()!=shellEnabled()&&!configureShell(shell->isChecked())){shell->setChecked(shellEnabled());QMessageBox::warning(d,"Fluxy","Не удалось изменить меню Проводника.");return;}
         prefs.setValue("flux/engine",engine->currentData().toString());
         prefs.setValue("flux/separateUdp",separateUdp->isChecked());
         bool newKey=prefs.value("flux/appsKey").toString()!=shortcut;prefs.setValue("flux/appsKey",shortcut);
-        prefs.sync();refreshEngine();if(prefs.status()!=QSettings::NoError){QMessageBox::warning(&d,"Fluxy","Не удалось сохранить параметры.");return;}
         if(newKey)window->RegisterHotkey(false);
-        if(picked)window->findChild<QCheckBox*>("studioAccentToggle")->setChecked(false);
+        }
+        if(tab==0){
+        prefs.setValue("flux/motion",motion->currentIndex());prefs.setValue("flux/accent",accent->text());prefs.setValue("flux/light",theme->currentIndex()==1);
+        prefs.setValue("flux/holiday",holiday->isChecked());prefs.setValue("flux/compact",compact->isChecked());prefs.setValue("flux/mica",mica->isChecked());
         qApp->setProperty("fluxMotion",motion->currentIndex());qApp->setProperty("fluxHoliday",holiday->isChecked());
         if(auto *animal=dynamic_cast<StudioWindow::SidebarCat*>(window->findChild<QWidget*>("showySidebarCat")))animal->syncMotion();
         if(!motion->currentIndex()){
             for(auto *a:window->findChildren<QVariantAnimation*>("fluxMotion"))a->setCurrentTime(a->duration());
         }
-        if(recovering() && !restoringCore){pendingServer=-1;setPhase(Idle,tr("Восстановление отменено при изменении настроек."));}
-        d.accept();
         updateCompact(compact->isChecked());
         bool ok=applyBackdrop(window,mica->isChecked(),theme->currentIndex()==1);
         Configs::windowSettings->theme="Fluxy";Configs::windowSettings->Save();themeManager->ApplyTheme("Fluxy",true);
-        Fluxy::toast(window,!ok&&mica->isChecked()?tr("Mica недоступна. Используется обычный фон."):tr("Настройки сохранены"));
+        if(!ok&&mica->isChecked())Fluxy::toast(window,tr("Mica недоступна. Используется обычный фон."));
+        }
+        prefs.sync();
+        if(tab==4)refreshEngine();
+        hint->setText(prefs.status()!=QSettings::NoError?"Не удалось записать настройки":
+            tab==4?"Сохранено. Сетевые параметры применятся при следующем подключении.":"Сохранено");
+    };
+    auto setColor=[=,this](QColor c){
+        if(!c.isValid())return;
+        accent->setText(c.name());window->findChild<QCheckBox*>("studioAccentToggle")->setChecked(false);save();
+    };
+    connect(presetColor,&QComboBox::activated,d,[setColor](int i){
+        if(i>0)setColor(QColor(QStringList{"","#65e5bd","#b6a4ff","#64bbff","#ff8eb6","#ffa16b"}.at(i)));
     });
-    d.exec();
+    connect(accent,&QPushButton::clicked,d,[=]{setColor(QColorDialog::getColor(QColor(accent->text()),d,"Цвет Fluxy"));});
+    for(auto *c:{mica,compact,holiday,fastest,resume,separateUdp,shell}){
+        if(c->toolTip().isEmpty())c->setToolTip(c->text());
+        connect(c,&QCheckBox::clicked,d,save);
+    }
+    for(auto *c:{theme,motion,backup,trigger,primary,engine})connect(c,&QComboBox::activated,d,save);
+    connect(key,&QKeySequenceEdit::editingFinished,d,save);
+    hint->setVisible(tab!=1&&tab!=2);
+
 }
 
 #include <QPainter>

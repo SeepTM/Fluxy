@@ -178,11 +178,11 @@ DialogAppSettings::DialogAppSettings(QWidget *parent)
   this->setWindowTitle(QObject::tr("Application Rules"));
 
   proxy_list =
-      new QStringListModel(Configs::dataStore->routing->tun_split->proxy);
+      new QStringListModel(Configs::dataStore->routing->tun_split->proxy,this);
   direct_list =
-      new QStringListModel(Configs::dataStore->routing->tun_split->direct);
+      new QStringListModel(Configs::dataStore->routing->tun_split->direct,this);
   block_list =
-      new QStringListModel(Configs::dataStore->routing->tun_split->block);
+      new QStringListModel(Configs::dataStore->routing->tun_split->block,this);
 
   ui->proxy_tun_apps->setModel(proxy_list);
   ui->proxy_tun_apps->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -192,58 +192,37 @@ DialogAppSettings::DialogAppSettings(QWidget *parent)
   ui->proxy_tun_apps->setSelectionMode(QAbstractItemView::ExtendedSelection);
 };
 
-DialogAppSettings::~DialogAppSettings() {
-
-};
+DialogAppSettings::~DialogAppSettings() {delete ui;}
 
 void DialogVPNSettings::on_exclude_cidrs_clicked() {
-  auto dialog = new QDialog();
-  dialog->setWindowTitle(QObject::tr("Exclude CIDR's"));
-  dialog->resize(400, 300);
-  dialog->setAttribute(Qt::WA_DeleteOnClose);
-
-  // Create the text edit area
-  QTextEdit *textEdit = new QTextEdit(dialog);
-  textEdit->setPlainText(Configs::dataStore->route_exclude_addrs.join("\n"));
-
-  // Create the OK and Cancel buttons
-  QPushButton *okButton = new QPushButton(QObject::tr("OK"), dialog);
-  QPushButton *cancelButton = new QPushButton(QObject::tr("Cancel"), dialog);
-
-  // Create layout
-  QVBoxLayout *mainLayout = new QVBoxLayout(dialog);
-  mainLayout->addWidget(textEdit);
-
-  QHBoxLayout *buttonLayout = new QHBoxLayout(dialog);
-  buttonLayout->addStretch();
-  buttonLayout->addWidget(okButton);
-  buttonLayout->addWidget(cancelButton);
-  mainLayout->addLayout(buttonLayout);
-
-  QObject::connect(okButton, &QPushButton::clicked, [textEdit, dialog]() {
-    QStringList text = textEdit->toPlainText().split("\n");
-    auto &addrs = Configs::dataStore->route_exclude_addrs;
-    addrs.clear();
-    for (auto str : text) {
-      str = str.trimmed();
-      if (!str.isEmpty()) {
-        addrs << str;
-      }
-    }
-    dialog->accept(); // Close the dialog and return QDialog::Accepted
-  });
-
-  QObject::connect(cancelButton, &QPushButton::clicked, [&]() {
-    dialog->reject(); // Close the dialog and return QDialog::Rejected
-  });
-  dialog->show();
-  // Show dialog and run the event loop
-  dialog->exec();
+  if(auto *editor=findChild<QTextEdit*>("fluxCidrs")){
+    editor->setVisible(editor->isHidden());return;
+  }
+  auto *editor=new QTextEdit(this);
+  editor->setObjectName("fluxCidrs");editor->setAcceptRichText(false);
+  editor->setPlaceholderText(tr("Исключения CIDR, по одной подсети в строке"));
+  editor->setPlainText(Configs::dataStore->route_exclude_addrs.join("\n"));
+  connect(editor,&QTextEdit::textChanged,this,[this]{setProperty("dirty",true);});
+  ui->verticalLayout->addWidget(editor);
 }
 
 void DialogVPNSettings::on_tun_applications_clicked() {
-  auto dialog = new DialogAppSettings(this);
-  dialog->exec();
+  if(auto *page=findChild<DialogAppSettings*>()){
+    page->setVisible(page->isHidden());return;
+  }
+  auto *page=new DialogAppSettings(this);
+  page->setWindowFlags(Qt::Widget);
+  auto *buttons=page->findChild<QDialogButtonBox*>();
+  buttons->button(QDialogButtonBox::Ok)->hide();
+  if(auto *cancel=buttons->button(QDialogButtonBox::Cancel))cancel->hide();
+  for(auto *model:page->findChildren<QStringListModel*>()){
+    auto dirty=[this,page]{setProperty("dirty",true);page->setProperty("dirty",true);};
+    connect(model,&QAbstractItemModel::dataChanged,this,dirty);
+    connect(model,&QAbstractItemModel::rowsInserted,this,dirty);
+    connect(model,&QAbstractItemModel::rowsRemoved,this,dirty);
+    connect(model,&QAbstractItemModel::modelReset,this,dirty);
+  }
+  ui->verticalLayout->addWidget(page);page->show();
 }
 
 DialogVPNSettings::DialogVPNSettings(QWidget *parent)
@@ -286,6 +265,13 @@ DialogVPNSettings::DialogVPNSettings(QWidget *parent)
 DialogVPNSettings::~DialogVPNSettings() { delete ui; }
 
 void DialogVPNSettings::accept() {
+  if(auto *editor=findChild<QTextEdit*>("fluxCidrs")){
+    auto &addresses=Configs::dataStore->route_exclude_addrs;
+    addresses.clear();
+    for(auto line:editor->toPlainText().split("\n"))if(!line.trimmed().isEmpty())addresses<<line.trimmed();
+  }
+  if(auto *page=findChild<DialogAppSettings*>();page&&page->property("dirty").toBool())
+    page->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
   //
   auto mtu = ui->vpn_mtu->currentText().toInt();
   if (mtu > 10000 || mtu < 1000)

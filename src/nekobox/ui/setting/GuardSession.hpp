@@ -7,9 +7,11 @@
 class GuardSession {
     QProcess worker;
     bool bound=false;
+    QString stage;
     QJsonObject initial;
     int serial=0;
     DWORD command(QJsonObject obj){
+        stage=QStringLiteral("связь с процессом защиты");
         if(!alive())return ERROR_BROKEN_PIPE;
         obj["serial"]=++serial;
         const auto line=QJsonDocument(obj).toJson(QJsonDocument::Compact)+'\n';
@@ -19,9 +21,10 @@ class GuardSession {
             if(!worker.canReadLine()&&!worker.waitForReadyRead(int(deadline.remainingTime())))break;
             if(!worker.canReadLine())continue;
             auto fields=worker.readLine().trimmed().split(' ');
-            if(fields.size()!=2||fields[0].toInt()!=serial)continue;
+            if(fields.size()<2||fields[0].toInt()!=serial)continue;
             bool ok=false;
             auto result=fields[1].toULong(&ok);
+            if(result&&fields.size()==3)stage=QString::fromUtf8(QByteArray::fromBase64(fields[2]));
             return ok?result:ERROR_INVALID_DATA;
         }
         return ERROR_TIMEOUT;
@@ -35,6 +38,7 @@ public:
         return reopen();
     }
     DWORD reopen(){
+        stage=QStringLiteral("запуск процесса защиты");
         if(alive())return ERROR_BUSY;
         bound=false;
         worker.start();
@@ -42,6 +46,7 @@ public:
         return command(initial);
     }
     bool alive()const{return worker.state()==QProcess::Running;}
+    QString failureStage()const{return stage;}
     bool hasTunnel()const{return bound&&alive();}
     DWORD bindTun(const QString &alias){
         auto error=command({{"op","bind"},{"alias",alias}});

@@ -30,6 +30,9 @@
 #include <nekobox/sys/windows/WinVersion.h>
 #include <nekobox/sys/windows/eventHandler.h>
 #include <windows.h>
+#include <shellapi.h>
+#include <nekobox/sys/windows/guihelper.h>
+#include <nekobox/ui/setting/AppTunLaunch.hpp>
 #endif
 
 #ifndef NKR_SOFTWARE_KEYS
@@ -61,7 +64,7 @@ QDBusPendingReply<> OrgFreedesktopPortalRequestInterface::Close() {
 }
 
 #endif
-#define disable_run_admin windows_no_admin
+
 
 void signal_handler(int signum) {
   auto mainwindow = GetMainWindow();
@@ -314,6 +317,20 @@ int main(int argc, char **argv) {
   // Flags
   Configs::dataStore->argv = QApplication::arguments();
 #ifdef Q_OS_WIN
+  // Wait for the original process to release its profile and database.
+  auto &launchArgs=Configs::dataStore->argv;
+  const bool relaunched=launchArgs.value(1)=="-fluxy-elevated";
+  if(relaunched){
+    const DWORD pid=launchArgs.value(2).toUInt();
+    if(!pid||pid==GetCurrentProcessId())return 1;
+    HANDLE parent=OpenProcess(SYNCHRONIZE,FALSE,pid);
+    if(parent){
+      auto wait=WaitForSingleObject(parent,30000);
+      CloseHandle(parent);
+      if(wait!=WAIT_OBJECT_0)return 1;
+    }else if(GetLastError()!=ERROR_INVALID_PARAMETER)return 1;
+    launchArgs.remove(1,2);
+  }
   Configs::dataStore->flag_use_appdata = LaunchOptions::useAppData(Configs::dataStore->argv, true);
   // The .19 updater only accepts the legacy filename in its transition ZIP.
   const QDir runtime(QCoreApplication::applicationDirPath());
@@ -497,16 +514,24 @@ int main(int argc, char **argv) {
   }
 
 #ifdef Q_OS_WIN
-  if (Configs::dataStore->windows_set_admin && !Configs::IsAdmin() &&
-      !Configs::dataStore->disable_run_admin) {
-    Configs::dataStore->windows_set_admin =
-        false; // so that if permission denied, we will run as user on the next
-               // run
-    Configs::dataStore->Save();
-    WinCommander::runProcessElevated(getApplicationPath(), {}, "", SW_NORMAL,
-                                     false);
-    QApplication::quit();
-    return 0;
+  const auto &startup=*Configs::dataStore;
+  if(Fluxy::requestElevation(Windows_IsInAdmin(),relaunched,startup.windows_no_admin,
+                             startup.disable_privilege_req,launchArgs)){
+    const auto params=Fluxy::elevationArguments(GetCurrentProcessId(),startup.flag_use_appdata,
+                                                startup.appdataDir,launchArgs).toStdWString();
+    const auto exe=QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).toStdWString();
+    const auto cwd=QDir::toNativeSeparators(QCoreApplication::applicationDirPath()).toStdWString();
+    SHELLEXECUTEINFOW info{};
+    info.cbSize=sizeof(info);
+    info.fMask=SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;
+    info.lpVerb=L"runas";
+    info.lpFile=exe.c_str();
+    info.lpDirectory=cwd.c_str();
+    info.lpParameters=params.c_str();
+    info.nShow=SW_NORMAL;
+    if(!params.empty()&&ShellExecuteExW(&info))return 0;
+    // Cancellation leaves the standard client available without a retry.
+    qWarning()<<"Fluxy elevation failed"<<(params.empty()?ERROR_INVALID_PARAMETER:GetLastError());
   }
 #endif
 

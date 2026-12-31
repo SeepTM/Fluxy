@@ -32,6 +32,7 @@ int main(int argc,char **argv){
     auto *model=new QStandardItemModel(&w); model->setHorizontalHeaderLabels({"Type","Address","Name","Test","Traffic"});
     model->appendRow({new QStandardItem("VLESS"),new QStandardItem("example.invalid"),new QStandardItem("Mock Profile"),new QStandardItem("Unknown"),new QStandardItem("0 B")});
     ui.proxyListTable->setModel(model);ui.proxyListTable->setSelectionBehavior(QAbstractItemView::SelectRows);ui.proxyListTable->selectRow(0);
+    StudioDesign::serverCards(ui.proxyListTable);
     auto *panel=new QWidget(&w);auto v=StudioDesign::buildAppProxyPanel(panel);
     auto *page=new QScrollArea(&w);page->setObjectName("studioAppPage");page->setWidgetResizable(true);page->setWidget(panel);ui.stats_widget->addTab(page,"Applications");
     StudioDesign::syncAppSummary(&w,panel);
@@ -40,7 +41,7 @@ int main(int argc,char **argv){
     w.resize(1080,790);w.show();app.processEvents();
     auto *stack=w.findChild<QStackedWidget*>("studioPages");auto *summary=w.findChild<QLabel*>("studioAppSummary");auto *selected=w.findChild<QLabel*>("studioSelectedProfile");auto *primary=w.findChild<QPushButton*>("studioConnect");
     auto getNav=[&](const QString& name){for(auto *b:w.findChildren<QPushButton*>())if(b->property("studioPage").toString()==name)return b;return static_cast<QPushButton*>(nullptr);};
-    auto nav=[&](const QString& name){auto *b=getNav(name);if(!b)return false;b->click();app.processEvents();return b->property("studioNavActive").toBool();};
+    auto nav=[&](const QString& name){auto *b=getNav(name);if(!b){StudioDesign::navigate(&w,name);app.processEvents();return w.property("fluxPage")==name;}b->click();app.processEvents();return b->property("studioNavActive").toBool();};
     auto isSame=[&](const QPointer<QWidget>& p,const char *name){return p && p==w.findChild<QWidget*>(name);};
     verify(isSame(origTable,"proxyListTable")&&isSame(origStart,"start_stop_button")&&isSame(origTun,"checkBox_VPN")&&isSame(origSystem,"checkBox_SystemProxy")&&isSame(origDns,"system_dns"),"original start/mode/table widgets preserved");
     verify(isSame(origStats,"stats_widget")&&isSame(origServerTabs,"tabWidget")&&isSame(origSearch,"searchBox")&&isSame(origTest,"url_test_button"),"original server/stats/search/test widgets preserved");
@@ -53,14 +54,14 @@ int main(int argc,char **argv){
     verify(nav("home") && stack->currentWidget()->objectName()=="studioDashboard"
            && modes && modes->isVisible(),"home exposes the mode selector");
     auto *tun=buttonByText(modes,"TUN");
-    auto *system=buttonByText(modes,ui.checkBox_SystemProxy->text());
+    auto *system=buttonByText(modes,"Системный прокси");
     auto *apps=modes?modes->findChild<QPushButton*>("appProxyNav"):nullptr;
     verify(tun && system && apps && apps->isVisible() && apps->isCheckable()
            && tun->isCheckable() && system->isCheckable() && !ui.checkBox_VPN->isVisible()
            && !ui.checkBox_SystemProxy->isVisible() && !ui.system_dns->isVisible(),
            "home shows three mode buttons without duplicate legacy checkboxes");
     verify(selected&&selected->text()=="Mock Profile","home selected label uses true profile name column");
-    auto *brand=w.findChild<QLabel*>("studioBrand");verify(brand&&brand->text()=="ShowyBox","brand spelling ShowyBox (W)");
+    auto *brand=w.findChild<QLabel*>("studioBrand");verify(brand&&brand->text()=="Fluxy","current Fluxy brand");
     auto *protocol=w.findChild<QLabel*>("studioProtocol");verify(protocol&&protocol->text()=="VLESS","idle protocol follows selected row");
     auto visibleApps=[&] {
         QList<StudioDesign::ApplicationRow*> rows;
@@ -82,8 +83,8 @@ int main(int argc,char **argv){
     app.processEvents();
     verify(apps && !apps->isChecked() && page->isVisible() && ui.stats_widget->currentWidget()==page,
            "idle applications segment opens the real app page without starting proxy mode");
-    verify(nav("servers")&&ui.tabWidget->isVisible()&&!ui.stats_widget->isVisible()&&ui.searchBox->isVisible()&&ui.url_test_button->isVisible(),"servers exposes original table/search/test");
-    verify(nav("apps")&&ui.stats_widget->isVisible()&&ui.stats_widget->currentWidget()==page&&v.start->isVisible()&&v.restart->isVisible()&&v.stop->isVisible(),"apps page exposes real start/restart/stop controls");
+    verify(nav("servers")&&ui.tabWidget->isVisible()&&!ui.stats_widget->isVisible()&&ui.searchBox->isVisible()&&!ui.url_test_button->isVisible() && ui.proxyListTable->isColumnHidden(0) && !ui.proxyListTable->isColumnHidden(2) && !ui.proxyListTable->selectionModel()->selectedRows().isEmpty(),"server cards retain search and row selection");
+    verify(nav("apps")&&ui.stats_widget->isVisible()&&ui.stats_widget->currentWidget()==page&&v.start->isVisible()&&!v.restart->isVisible()&&!v.stop->isVisible(),"idle apps page only offers start");
     verify(nav("routes")&&ui.stats_widget->currentWidget()==ui.routes_tab&&ui.routes_tab->isVisible(),"routes page exposes original routes widget");
     auto *views=w.findChild<QFrame*>("studioLogViews");
     verify(nav("logs") && ui.stats_widget->currentWidget()==ui.Logs && ui.Logs->isVisible()
@@ -101,9 +102,19 @@ int main(int argc,char **argv){
     verify(checkLogView(QStringLiteral("График"),ui.graph_tab),"graph opens the original traffic chart tab");
     verify(checkLogView(QStringLiteral("События"),ui.Logs),"events returns to the original log tab");
     verify(nav("settings") && stack->currentWidget()->objectName()=="studioSettings"
-           && ui.system_dns->isVisible() && stack->currentWidget()->isAncestorOf(ui.system_dns)
+           && !ui.system_dns->isVisible() && stack->currentWidget()->isAncestorOf(ui.system_dns)
            && views && !views->isVisible(),"settings contains the original optional DNS control and no journal selectors");
     auto *settings=stack->currentWidget();
+    auto *query=settings->findChild<QLineEdit*>("fluxLookup");
+    if(query)query->setText("UDP");
+    verify(query&&buttonByText(settings,"Приложения")&&!buttonByText(settings,"Основные"),"search matches setting descriptions");
+    if(query)query->clear();
+    auto *advanced=settings->findChild<QCheckBox*>("fluxAdvanced");
+    verify(advanced&&!advanced->isChecked()&&!buttonByText(settings,"Общий TUN"),"advanced controls hidden by default");
+    if(auto *basic=buttonByText(settings,"Основные"))basic->click();
+    verify(settings->findChild<QCheckBox*>("studioLogin")->isVisible(),"launch controls under general tile");
+    if(auto *back=buttonByText(settings,"‹  Назад"))back->click();
+    if(advanced)advanced->click();
     auto *more=buttonByText(settings,QStringLiteral("Все меню"));
     verify(more && more->isEnabled() && more->menu() && !originalMenus.isEmpty()
            && more->menu()->actions()==originalMenus,"visible settings menu preserves every original top-level QAction in order");
@@ -112,7 +123,7 @@ int main(int argc,char **argv){
     for(auto *action:w.findChildren<QAction*>())
         QObject::connect(action,&QAction::triggered,&actionObserver,[&triggered,action]{triggered.append(action);});
     const QList<QPair<QString,QAction*>> shortcuts={
-        {QStringLiteral("Основные"),ui.menu_basic_settings},{QStringLiteral("TUN"),ui.menu_vpn_settings},
+        {QStringLiteral("Системные параметры"),ui.menu_basic_settings},{QStringLiteral("Общий TUN"),ui.menu_vpn_settings},
         {QStringLiteral("Горячие клавиши"),ui.menu_hotkey_settings},{QStringLiteral("О программе"),ui.menu_about}
     };
     for(const auto &[text,action]:shortcuts){
@@ -121,6 +132,22 @@ int main(int argc,char **argv){
         verify(option && option->isEnabled() && triggered==QList<QAction*>{action},action->objectName().toUtf8().constData());
         triggered.clear();
     }
+    auto *editor=new QDialog(&w);
+    auto *field=new QLineEdit(editor);
+    StudioDesign::embedEditor(&w,editor,"Test");
+    field->setText("test");
+    verify(!editor->isWindow()&&editor->isVisible()&&stack->currentWidget()->isAncestorOf(editor),"editor embedded in workspace");
+    verify(nav("settings")&&editor->result()==QDialog::Accepted,"dirty editor saves on navigation");
+    if(advanced)advanced->setChecked(false);
+    if(argc>2){
+        app.setProperty("fluxMotion",0);
+        for(QString key:{"servers","apps","settings"}){
+            nav(key);app.processEvents();w.grab().save(QString::fromLocal8Bit(argv[2])+"/"+key+".png");
+        }
+    }
+    StudioDesign::detail(&w,"Мониторинг",true);
+    verify(stack->currentWidget()->objectName()=="fluxDetail"&&getNav("stats")->property("studioNavActive").toBool(),"monitoring is a stack page");
+    verify(nav("settings")&&stack->count()==3,"temporary pages released when leaving");
     verify(startClicks==0&&tunClicks==0&&sysClicks==0&&dnsClicks==0&&actionsTriggered==0,"navigation did not dispatch any network controls/actions");
     nav("home");StudioDesign::syncPrimaryButton(&w,0,true);verify(primary&&primary->isEnabled(),"idle play enabled");
     primary->click();verify(startClicks==1,"custom primary click forwards exactly once to original control");
@@ -137,9 +164,9 @@ int main(int argc,char **argv){
     auto *productionCat=w.findChild<QWidget*>("showySidebarCat");
     verify(sidebar && productionCat && productionCat->parentWidget()==sidebar,
            "cat is a direct child of the navigation sidebar");
-    verify(productionCat && productionCat->testAttribute(Qt::WA_TransparentForMouseEvents)
+    verify(productionCat && !productionCat->testAttribute(Qt::WA_TransparentForMouseEvents)
            && productionCat->focusPolicy()==Qt::NoFocus,
-           "sidebar cat accepts neither mouse input nor keyboard focus");
+           "interactive pet responds to mouse without taking keyboard focus");
     auto catClearOfNavigation=[&] {
         if(!sidebar || !productionCat || !productionCat->isVisible()) return false;
         const QRect bounds=productionCat->geometry();
@@ -159,7 +186,7 @@ int main(int argc,char **argv){
     auto *dash=qobject_cast<QScrollArea*>(stack->findChild<QWidget*>("studioDashboard"));
     verify(dash&&dash->widget()->width()<=dash->viewport()->width()+1,"narrow dashboard has no horizontal clipping");
     if(dash){dash->verticalScrollBar()->setValue(dash->verticalScrollBar()->maximum());app.processEvents();}
-    verify(nav("apps")&&v.start->isVisible()&&v.restart->isVisible()&&v.stop->isVisible(),"narrow app page retains essential controls");
+    verify(nav("apps")&&v.start->isVisible()&&!v.restart->isVisible()&&!v.stop->isVisible(),"narrow app page retains essential controls");
     v.start->setFocus();app.processEvents();verify(v.start->hasFocus(),"app start remains keyboard-focusable");
     verify(startClicks==2&&tunClicks==0&&sysClicks==0&&dnsClicks==0&&actionsTriggered==0,"resize/focus/navigation did not dispatch additional network actions");
     {
@@ -173,7 +200,7 @@ int main(int argc,char **argv){
         verify(cat.isVisible() && host.rect().contains(cat.geometry())
                && !cat.geometry().intersects(navButton.geometry()),
                "cat fits in free space below the last sidebar button");
-        verify(host.childAt(cat.geometry().center())==nullptr,"sidebar cat is skipped by hit testing");
+        verify(host.childAt(cat.geometry().center())==&cat,"sidebar pet receives clicks within its own bounds");
         host.resize(194,navButton.geometry().bottom()+1+cat.height()-1);app.processEvents();
         verify(!cat.isVisible() && host.childAt(navButton.geometry().center())==&navButton,
                "cat hides before overlapping the last button, which stays reachable");

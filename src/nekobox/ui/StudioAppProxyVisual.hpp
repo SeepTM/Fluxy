@@ -36,9 +36,10 @@ public:
         p->drawRoundedRect(icon,7,7);
         QFont badgeFont=opt.font; badgeFont.setBold(true); badgeFont.setPointSizeF(qMax(8.0,badgeFont.pointSizeF()-1.0));
         p->setFont(badgeFont); p->setPen(dark?QColor("#b8e4e6"):QColor("#2b6870"));
-        p->drawText(icon,Qt::AlignCenter,folder?"DIR":"EXE");
+        if(!opt.icon.isNull())opt.icon.paint(p,icon.adjusted(3,3,-3,-3));
+        else p->drawText(icon,Qt::AlignCenter,folder?"DIR":"EXE");
 
-        const int rightPadding=r.width()>360?101:14;
+        const int rightPadding=76;
         const QRect title(r.left()+52,r.top()+4,qMax(10,r.width()-52-rightPadding),23);
         QFont titleFont=opt.font; titleFont.setBold(true); p->setFont(titleFont);
         p->setPen(dark?QColor("#e4eef4"):QColor("#1d3440"));
@@ -49,15 +50,12 @@ public:
         p->setPen(dark?QColor("#9aafbe"):QColor("#58717f"));
         const QRect subtitle(title.left(),r.top()+25,title.width(),19);
         p->drawText(subtitle,Qt::AlignVCenter|Qt::AlignLeft,p->fontMetrics().elidedText(QDir::toNativeSeparators(path),Qt::ElideMiddle,subtitle.width()));
-        if(r.width()>360){
-            const QRect chip(r.right()-92,r.center().y()-11,80,22);
-            p->setPen(Qt::NoPen);
-            p->setBrush(chosen?(dark?opt.palette.color(QPalette::Highlight).lighter(130):QColor("#b4ded5")):(dark?QColor("#273945"):QColor("#e0e9ed")));
-            p->drawRoundedRect(chip,5,5);
-            p->setFont(badgeFont); p->setPen(dark?QColor("#a1c9d0"):QColor("#426c77"));
-            const auto value=index.data(Qt::UserRole+3).toString();
-            p->drawText(chip,Qt::AlignCenter,value.isEmpty()?(folder?QStringLiteral("ВСЕ EXE"):QStringLiteral("ПРОЦЕСС")):value);
-        }
+        const bool on=!index.data(Qt::UserRole+4).toBool();
+        QRect track(r.right()-54,r.center().y()-11,42,22);
+        p->setPen(Qt::NoPen);p->setBrush(on?(dark?QColor("#70ddbd"):QColor("#188877")):QColor("#697785"));
+        p->drawRoundedRect(track,11,11);
+        p->setBrush(on&&dark?QColor("#102c25"):QColor("#ffffff"));
+        p->drawEllipse(QPoint(track.left()+(on?31:11),track.center().y()+1),8,8);
         p->restore();
     }
 };
@@ -76,8 +74,8 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     auto *tools=frame("fluxOptionCard",widget);layout->addWidget(tools);
     auto *toolLayout=new QVBoxLayout(tools);toolLayout->setContentsMargins(12,11,12,11);toolLayout->setSpacing(9);
     auto *quick=new QHBoxLayout;toolLayout->addLayout(quick);
-    library->setObjectName("fluxLibrary");quick->addWidget(library,1);
-    auto *browser=new QPushButton("Добавить браузер",widget);browser->setObjectName("fluxBrowser");quick->addWidget(browser);
+    library->setObjectName("fluxLibrary");library->hide();
+    auto *browser=new QPushButton("Добавить браузер",widget);browser->setObjectName("fluxBrowser");browser->hide();
     layout->setContentsMargins(0,0,0,0); layout->setSpacing(10);
     auto *edit=new QHBoxLayout(); edit->setSpacing(7);
     v.add=new QPushButton(QStringLiteral("+ Приложение"),widget);
@@ -90,10 +88,18 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     auto *process=new QPushButton(QStringLiteral("+ Процесс"),widget);
     process->setObjectName("studioAddProcess");
     process->setToolTip(QStringLiteral("Выбрать работающее приложение по имени или PID"));
-    edit->addWidget(v.add); edit->addWidget(process); edit->addWidget(v.addFolder); edit->addWidget(v.remove);
-    edit->addStretch();
-    toolLayout->addLayout(edit);
-
+    delete edit;
+    auto *find=new QLineEdit;find->setClearButtonEnabled(true);find->setPlaceholderText("Поиск по списку");quick->addWidget(find,1);
+    auto *pick=new QPushButton("+  Добавить приложение");pick->setObjectName("fluxPick");quick->addWidget(pick);
+    auto *menu=new QMenu(pick);pick->setMenu(menu);
+    auto entry=[menu](QString title,QPushButton *b){
+        b->hide();auto *a=menu->addAction(title,b,&QPushButton::click);
+        QObject::connect(menu,&QMenu::aboutToShow,b,[a,b]{a->setEnabled(b->isEnabled());});
+    };
+    entry("Установленные приложения",library);entry("Запущенные процессы",process);
+    menu->addSeparator();entry("Выбрать EXE",v.add);entry("Добавить папку",v.addFolder);
+    pick->setToolTip("Выбрать установленную или запущенную программу, EXE или папку");
+    v.remove->hide();quick->addWidget(v.remove);
     v.list=new QListWidget(widget);
     v.list->setObjectName("appProxyList");
     v.list->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -116,6 +122,14 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     QObject::connect(v.list->model(),&QAbstractItemModel::rowsRemoved,empty,syncEmpty);
     QObject::connect(v.list->model(),&QAbstractItemModel::modelReset,empty,syncEmpty);
     v.list->setAccessibleName(QStringLiteral("Приложения и папки для проксирования"));
+    auto filter=[find,list=v.list]{
+        for(int i=0;i<list->count();++i){
+            auto *item=list->item(i);
+            item->setHidden(!item->text().contains(find->text().trimmed(),Qt::CaseInsensitive));
+        }
+    };
+    QObject::connect(find,&QLineEdit::textChanged,v.list,filter);
+    QObject::connect(v.list->model(),&QAbstractItemModel::rowsInserted,v.list,filter);
     layout->addWidget(v.list,1);
     v.selectionStatus=label("appProxySummary",QString(),widget);
     v.selectionStatus->setWordWrap(true);
@@ -135,6 +149,7 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     v.restart->setToolTip(QStringLiteral("Применить изменённый список без перезапуска профиля Fluxy"));
     v.stop=new QPushButton(QStringLiteral("Отключить"),actionFrame);
     v.stop->setObjectName("appProxyStop");
+    v.restart->hide();v.stop->hide();
     buttons->addWidget(v.start); buttons->addWidget(v.restart); buttons->addWidget(v.stop);
     buttons->addStretch();
     auto *mode=new QHBoxLayout;
@@ -156,7 +171,11 @@ inline AppProxyPresentation buildAppProxyPanel(QWidget *widget) {
     networkOptions->setObjectName("fluxNetworkOptions");
     networkOptions->setToolTip(QStringLiteral("Настроить App-Only TUN, голос и видео"));
     mode->addWidget(networkOptions);
-    actionLayout->addLayout(mode);
+    auto *details=new QPushButton("Параметры");details->setCheckable(true);buttons->addWidget(details);
+    details->setToolTip("Режим перехвата и параметры UDP");
+    auto *extra=new QWidget;extra->setLayout(mode);extra->hide();
+    QObject::connect(details,&QPushButton::toggled,extra,&QWidget::setVisible);
+    actionLayout->addWidget(extra);
     actionLayout->addLayout(buttons);
     layout->addWidget(actionFrame);
     return v;

@@ -189,67 +189,62 @@ void AppProxyPanel::safetyTick(){
 
 namespace {
 class LoadChart final:public QWidget{
-    QList<QPointF> points;
-    quint64 prev=0;
-    QElapsedTimer clock;
+    QList<qint64> points;
 public:
-    LoadChart(){setMinimumHeight(124);clock.start();}
-    void sample(){
-        FILETIME a{},b{},k{},u{};
-        PROCESS_MEMORY_COUNTERS mem{};
-        auto ticks=[](FILETIME t){return (quint64(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
-        if(!GetProcessTimes(GetCurrentProcess(),&a,&b,&k,&u)||
-           !K32GetProcessMemoryInfo(GetCurrentProcess(),&mem,sizeof(mem)))return;
-        auto now=ticks(k)+ticks(u);
-        auto cpu=prev?double(now-prev)/(100.*qMax<qint64>(1,clock.restart())*qMax(1,QThread::idealThreadCount())):0.;
-        if(!prev)clock.restart();
-        prev=now;
-        points.append({qBound(0.,cpu,100.),double(mem.WorkingSetSize)/1048576});
+    LoadChart(){setMinimumHeight(116);}
+    void sample(qint64 bytes){
+        points.append(bytes);
         if(points.size()>90)points.removeFirst();
         update();
     }
     void paintEvent(QPaintEvent*)override{
         if(points.empty())return;
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-        double peak=1;
-        for(auto point:points)peak=qMax(peak,point.y());
-        for(int i=0;i<2;++i){
-            p.setPen(QPen(i?QColor("#63aaf7"):QColor("#35bb99"),2));
-            const auto v=i?points.last().y():points.last().x();
-            p.drawText(10+i*width()/2,20,(i?QString("ОЗУ  %1 МБ"):QString("CPU  %1 %")).arg(v,0,'f',1));
-            QPolygonF line;
-            for(int j=0;j<points.size();++j)
-                line<<QPointF(8+j*(width()-16)/89.,height()-6-(height()-38)*(i?points[j].y()/peak:points[j].x()/100.));
-            p.drawPolyline(line);
-        }
+        auto color=palette().base().color().lightness()<128?QColor("#71e4c4"):QColor("#158875");
+        double peak=qMax<qint64>(1,*std::max_element(points.begin(),points.end()));
+        QPolygonF line;
+        for(int i=0;i<points.size();++i)
+            line<<QPointF(8+(90-points.size()+i)*(width()-16)/89.,height()-8-(height()-24)*points[i]/peak);
+        p.setPen(QPen(palette().mid().color(),1,Qt::DotLine));
+        for(int i=1;i<=3;++i)p.drawLine(8,i*(height()-8)/3,width()-8,i*(height()-8)/3);
+        p.setPen(QPen(color,2));p.drawPolyline(line);p.setBrush(color);p.drawEllipse(line.last(),3,3);
     }
 };
 }
-
-void AppProxyPanel::safetyDialog(bool stats){
-    QDialog d(window);d.setWindowTitle(stats?"Fluxy · Статистика":"Fluxy · Безопасность");
-    d.resize(780,600);
-    auto *v=new QVBoxLayout(&d);v->setContentsMargins(22,20,22,18);v->setSpacing(10);
-    auto *title=explain(v,stats?"Активность приложений":"Защита соединения");
-    title->setObjectName("studioPageTitle");
+void AppProxyPanel::safetyDialog(bool){
+    auto *d=StudioDesign::detail(window,tr("Мониторинг и защита"),true);
+    if(!d)return;
+    auto *v=new QVBoxLayout(d);v->setSizeConstraint(QLayout::SetMinAndMaxSize);v->setContentsMargins(16,12,16,16);v->setSpacing(10);
+    auto *title=explain(v,"Активность приложений");
+    title->setObjectName("studioSection");
     auto *summary=explain(v,"");
-    QTimer tick(&d);
+    auto *tick=new QTimer(d);
     auto refresh=[this,summary]{
         QString protection=tunGuard?(property("guardLost").toBool()?"Защита недоступна":tunGuard->hasTunnel()?"App TUN защищён":tunGuard->alive()?"Прямой доступ заблокирован":"Защита недоступна"):
             state==Active?"WinDivert":"App TUN выключен";
         summary->setText(protection+QStringLiteral("    ·    ")+(warnedCore?"Нет ответа ядра":readyCore?"Ядро готово":"Ожидание ядра"));
     };
-    connect(&tick,&QTimer::timeout,&d,refresh);refresh();tick.start(1500);
-    if(stats){
+    connect(tick,&QTimer::timeout,d,refresh);refresh();tick->start(1500);
+    {
+        auto *metrics=explain(v,"");
         auto *chart=new LoadChart;v->addWidget(chart);
-        auto *table=new QTableWidget(0,5);v->addWidget(table,1);
+        auto *table=new QTableWidget(0,5);table->setMinimumHeight(158);v->addWidget(table,1);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setHorizontalHeaderLabels({"EXE · маршрут · протокол","Связи","Скорость","Получено","Отправлено"});
         table->verticalHeader()->hide();
         table->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);
-        auto update=[this,chart,table]{
-            chart->sample();
-            auto rows=liveTraffic;
+        auto update=[this,chart,table,metrics]{
+            const auto rows=history.session.isValid()?liveTraffic:QJsonArray{};
+            qint64 speed=0,down=0,up=0;
+            for(const auto &row:rows){
+                auto entry=row.toArray();
+                speed+=entry[2].toInteger();down+=entry[3].toInteger();up+=entry[4].toInteger();
+            }
+            chart->sample(speed);
+            auto seconds=history.session.isValid()?history.session.elapsed()/1000:0;
+            metrics->setText(QString("Скорость  %1/с     ↓  %2     ↑  %3     %4 ч %5 мин %6 с")
+                .arg(QLocale().formattedDataSize(speed,1),QLocale().formattedDataSize(down,1),QLocale().formattedDataSize(up,1))
+                .arg(seconds/3600).arg(seconds/60%60).arg(seconds%60));
             table->setRowCount(rows.size());
             for(int i=0;i<rows.size();++i){
                 auto a=rows[i].toArray();
@@ -261,10 +256,15 @@ void AppProxyPanel::safetyDialog(bool stats){
                 }
             }
         };
-        update();connect(&tick,&QTimer::timeout,&d,update);
-        explain(v,"График процесса Fluxy за последние измерения. App TUN показывает наблюдаемые соединения по имени EXE. Короткие сеансы между замерами могут быть пропущены.");
-        connect(actionButton(v,"История трафика, проверок и отключений"),&QPushButton::clicked,&d,[&]{history.display(&d);});
-        d.exec();return;
+        update();connect(tick,&QTimer::timeout,d,update);
+        explain(v,"Суммарная скорость наблюдаемых приложений. App TUN показывает наблюдаемые соединения по имени EXE. Короткие сеансы между замерами могут быть пропущены.");
+        auto *showHistory=actionButton(v,"История трафика и отключений");showHistory->setCheckable(true);
+        auto *past=new QWidget;past->setMinimumHeight(300);past->hide();v->addWidget(past);
+        connect(showHistory,&QPushButton::toggled,past,[this,past](bool on){
+            if(on&&!past->layout())history.display(past);
+            past->setVisible(on);
+        });
+        explain(v,"Защита соединения")->setObjectName("studioSection");
     }
     auto prefs=fluxPrefs();
     auto check=[&](QString key,QString label,bool initial=false){
@@ -277,29 +277,29 @@ void AppProxyPanel::safetyDialog(bool stats){
     explain(v,"Обнаружение может занять до 16 секунд. Новые пути действуют до отключения и вызывают перезапуск профиля. Discord и системные процессы исключены.");
     auto *eco=check("eco","Снижать частоту опроса в трее",true);
     explain(v,"Всегда напрямую в App TUN · исключения важнее выбранных папок и EXE");
-    auto *items=new QListWidget;v->addWidget(items,1);
+    auto *items=new QListWidget;items->setMinimumHeight(98);v->addWidget(items,1);
     items->addItems(prefs.value("flux/exclusions").toStringList());
     auto *actions=new QHBoxLayout;v->addLayout(actions);
     auto button=[&](QString text){auto *b=new QPushButton(text);actions->addWidget(b);return b;};
-    connect(button("Добавить EXE"),&QPushButton::clicked,&d,[&]{
-        auto file=QFileDialog::getOpenFileName(&d,"Всегда напрямую",{},"Программы (*.exe)");
+    connect(button("Добавить EXE"),&QPushButton::clicked,d,[=,this]{
+        auto file=QFileDialog::getOpenFileName(d,"Всегда напрямую",{},"Программы (*.exe)");
         if(file.isEmpty())return;
         auto path=cleanPath(QFileInfo(file));
         if(prohibitedSelection(path,false)||!items->findItems(path,Qt::MatchFixedString).isEmpty())return;
         items->addItem(path);
     });
-    connect(button("Удалить"),&QPushButton::clicked,&d,[items]{delete items->takeItem(items->currentRow());});
-    connect(button("Проверить сеть"),&QPushButton::clicked,&d,[&]{diagnostics();});
-    connect(button("Журнал"),&QPushButton::clicked,&d,[&]{d.accept();StudioDesign::navigate(window,"logs");});
+    connect(button("Удалить"),&QPushButton::clicked,d,[items]{delete items->takeItem(items->currentRow());});
+    connect(button("Проверить сеть"),&QPushButton::clicked,d,[=,this]{diagnostics();});
+    connect(button("Журнал"),&QPushButton::clicked,d,[=,this]{StudioDesign::navigate(window,"logs");});
     explain(v,"После аварии окна отдельный процесс удерживает блокировку до подтверждения. Новые правила DNS и исключения вступят в силу при следующем подключении.");
-    connect(actionButton(v,"Открыть последний локальный отчёт о сбое"),&QPushButton::clicked,&d,[&]{
+    connect(actionButton(v,"Открыть последний локальный отчёт о сбое"),&QPushButton::clicked,d,[=,this]{
         auto file=QFileInfo(history.file).absolutePath()+"/fluxy-last-incident.json";
         const auto report=Fluxy::readJson(file);
-        if(report.isEmpty()){QMessageBox::information(&d,"Fluxy","Нет сохранённых сбоев.");return;}
-        QMessageBox::information(&d,"Fluxy · Без адресов и имён",QString::fromUtf8(QJsonDocument(report).toJson()));
+        if(report.isEmpty()){QMessageBox::information(d,"Fluxy","Нет сохранённых сбоев.");return;}
+        QMessageBox::information(d,"Fluxy · Без адресов и имён",QString::fromUtf8(QJsonDocument(report).toJson()));
     });
-    auto *save=actionButton(v,"Сохранить");
-    connect(save,&QPushButton::clicked,&d,[&]{
+    auto save=[=,this]{
+        auto prefs=fluxPrefs();
         QStringList paths;
         for(int i=0;i<items->count();++i)paths<<items->item(i)->text();
         prefs.setValue("flux/exclusions",paths);
@@ -307,8 +307,12 @@ void AppProxyPanel::safetyDialog(bool stats){
         prefs.setValue("flux/tunChildren",children->isChecked());
         prefs.setValue("flux/game",game->isChecked());prefs.setValue("flux/eco",eco->isChecked());
         prefs.sync();
-        if(prefs.status()!=QSettings::NoError){QMessageBox::warning(&d,"Fluxy","Не удалось записать настройки.");return;}
-        d.accept();
-    });
-    d.exec();
+        if(prefs.status()!=QSettings::NoError){QMessageBox::warning(d,"Fluxy","Не удалось записать настройки.");return;}
+    };
+    for(auto *c:{dns,game,children,eco}){
+        c->setToolTip(c->text());
+        connect(c,&QCheckBox::toggled,d,save);
+    }
+    connect(items->model(),&QAbstractItemModel::rowsInserted,d,save);
+    connect(items->model(),&QAbstractItemModel::rowsRemoved,d,save);
 }

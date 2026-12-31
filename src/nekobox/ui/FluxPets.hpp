@@ -89,41 +89,48 @@ public:
  void mouseReleaseEvent(QMouseEvent*)override{dragging=false;}
 };
 inline void petDialog(QWidget *owner,QComboBox *source,QSettings &s,std::function<void()> changed){
- QDialog d(owner);d.setWindowTitle("Fluxy • Питомцы");auto *layout=new QVBoxLayout(&d);layout->setSpacing(10);
+ auto *layout=new QVBoxLayout(owner);layout->setSpacing(10);
  auto *grid=new QGridLayout;layout->addLayout(grid);
  auto *name=new QLineEdit;name->setMaxLength(24);name->setPlaceholderText("Имя питомца");
  auto *color=new QPushButton("Цвет шарфа");auto *off=new QCheckBox("Скрыть всех питомцев");off->setChecked(!petOn());
  auto *desk=new QCheckBox("Выпустить на рабочий стол");desk->setChecked(s.value("flux/desktopPet",false).toBool());
- QList<PetView*> views;QList<QPushButton*> cards;QList<QColor> colors;QStringList names;int current=-1;
- auto select=[&](int i){
-   if(current>=0)names[current]=name->text().trimmed();
-   current=i;name->setText(names[i]);color->setText("Шарф  "+colors[i].name());
-   for(int j=0;j<cards.size();++j){cards[j]->setChecked(i==j);views[j]->play=i==j;views[j]->sync();}
- };
+ QList<PetView*> views;QList<QPushButton*> cards;
  for(int i=0;i<7;++i){
-   colors<<scarf(i);names<<petName(i);auto *card=new QPushButton;card->setCheckable(true);card->setFixedSize(116,132);
+   auto *card=new QPushButton;card->setCheckable(true);card->setFixedSize(116,132);
    card->setStyleSheet("QPushButton{min-height:128px;max-height:128px;padding:0;border:2px solid #435058;border-radius:12px;} QPushButton:checked{border:2px solid #53cca9;background:rgba(78,211,172,35);}");
    auto *v=new QVBoxLayout(card);v->setContentsMargins(2,2,2,5);v->setSpacing(0);
    auto *face=new PetView(i,card);face->setAttribute(Qt::WA_TransparentForMouseEvents);v->addWidget(face,0,Qt::AlignCenter);
    auto*l=new QLabel(petLabels()[i]);l->setAlignment(Qt::AlignCenter);l->setAttribute(Qt::WA_TransparentForMouseEvents);v->addWidget(l);
    grid->addWidget(card,i/4,i%4);cards<<card;views<<face;
-   QObject::connect(card,&QPushButton::clicked,&d,[&,i]{select(i);});
  }
- select(qMax(0,source->currentIndex()));
- QObject::connect(color,&QPushButton::clicked,&d,[&]{
-    auto c=QColorDialog::getColor(colors[current],&d,"Цвет шарфа");if(!c.isValid())return;
-    views[current]->preview=colors[current]=c;views[current]->update();color->setText("Шарф  "+c.name());
+ auto update=[=,file=s.fileName()]{
+    QSettings prefs(file,QSettings::IniFormat);
+    int current=owner->property("petIndex").toInt();
+    prefs.setValue("flux/scarf"+QString::number(current),color->property("scarf").toString());
+    prefs.setValue("flux/petName"+QString::number(current),name->text().trimmed());
+    prefs.setValue("flux/petsOff",off->isChecked());
+    prefs.setValue("flux/desktopPet",desk->isChecked()&&!off->isChecked());prefs.sync();
+    loadPets(prefs);source->setCurrentIndex(current);changed();
+ };
+ auto setColor=[color](QColor c){color->setProperty("scarf",c.name());color->setText("Шарф  "+c.name());};
+ auto select=[=](int i){
+   owner->setProperty("petIndex",i);name->setText(petName(i));setColor(scarf(i));
+   for(int j=0;j<cards.size();++j){cards[j]->setChecked(i==j);views[j]->play=i==j;views[j]->sync();}
+ };
+ for(int i=0;i<cards.size();++i)QObject::connect(cards[i],&QPushButton::clicked,owner,[=]{select(i);update();});
+ select(qBound(0,source->currentIndex(),6));
+ QObject::connect(color,&QPushButton::clicked,owner,[=]{
+    int current=owner->property("petIndex").toInt();
+    auto c=QColorDialog::getColor(scarf(current),owner,"Цвет шарфа");if(!c.isValid())return;
+    views[current]->preview=c;views[current]->update();setColor(c);update();
  });
  auto *row=new QHBoxLayout;row->addWidget(name);row->addWidget(color);layout->addLayout(row);
  auto *buttons=new QHBoxLayout;buttons->addWidget(desk);buttons->addWidget(off);layout->addLayout(buttons);
- auto *save=new QPushButton("Сохранить");layout->addWidget(save);
- QObject::connect(save,&QPushButton::clicked,&d,&QDialog::accept);
  QObject::connect(off,&QCheckBox::toggled,desk,&QCheckBox::setDisabled);desk->setDisabled(off->isChecked());
- if(d.exec()!=QDialog::Accepted)return;
- names[current]=name->text().trimmed();
- for(int i=0;i<7;++i){s.setValue("flux/scarf"+QString::number(i),colors[i].name());s.setValue("flux/petName"+QString::number(i),names[i]);}
- s.setValue("flux/petsOff",off->isChecked());s.setValue("flux/desktopPet",desk->isChecked()&&!off->isChecked());s.sync();
- loadPets(s);source->setCurrentIndex(current);changed();
+ QObject::connect(name,&QLineEdit::editingFinished,owner,update);
+ QObject::connect(off,&QCheckBox::clicked,owner,update);
+ QObject::connect(desk,&QCheckBox::clicked,owner,update);
+ layout->addStretch();
 }
 class Mini:public FloatWindow{
 public:

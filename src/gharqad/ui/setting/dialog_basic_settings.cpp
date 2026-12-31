@@ -14,6 +14,8 @@
 #include <nekobox/dataStore/ResourceEntity.hpp>
 
 #include <QStyleFactory>
+#include <QFormLayout>
+#include <QIntValidator>
 #include <QListWidget>
 #include <QScrollArea>
 #include <QScreen>
@@ -133,22 +135,18 @@ DialogBasicSettings::DialogBasicSettings(MainWindow *parent)
     this->parent = parent;
     CACHE.language_code = Configs::windowSettings->language;
     
-    for (auto lang : languageCodes()){
-        if (lang->code == CACHE.language_code){
-            ui->language_button->setText(lang->name);
-        } 
+    auto *language=new QComboBox(this);
+    language->setToolTip(tr("Язык интерфейса после перезапуска"));
+    for(auto lang:languageCodes()){
+        language->addItem(lang->name);
+        if(lang->code==CACHE.language_code)language->setCurrentIndex(language->count()-1);
     }
-
-    connect(ui->language_button, &QPushButton::clicked, this, [=,this] {
-        auto select_language = std::make_shared<LanguageSelectionDialog>(this);
-        select_language->show();
-        select_language->exec();
-        auto pointer = select_language->getSelectedLanguage();
-        if (pointer != nullptr){
-            CACHE.language_code = pointer->code;
-            ui->language_button->setText(pointer->name);
-        }
-    });    
+    delete ui->language_button->parentWidget()->layout()->replaceWidget(ui->language_button,language);
+    ui->language_button->hide();
+    connect(language,&QComboBox::activated,this,[this](int index){
+        auto langs=languageCodes();
+        if(index>=0&&index<int(langs.size()))CACHE.language_code=langs[index]->code;
+    });
 
     // Indicator borders
     S_LOAD_BOOL(enable_indicator_borders)
@@ -721,6 +719,12 @@ void DialogBasicSettings::accept() {
         Configs::resourceManager->Save();
     }
     
+    if(auto *api=ui->groupBox_core->findChild<QWidget*>("fluxCoreApi")){
+        auto *d=Configs::dataStore;
+        d->core_box_clash_listen_addr=api->findChild<QLineEdit*>("fluxApiAddress")->text().trimmed();
+        d->core_box_clash_api=api->findChild<QLineEdit*>("fluxApiPort")->text().toInt();
+        d->core_box_clash_api_secret=api->findChild<QLineEdit*>("fluxApiSecret")->text();
+    }
     // Language
     if (CACHE.language_code != Configs::windowSettings->language){
         CACHE.needRestart = true;
@@ -754,48 +758,21 @@ void DialogBasicSettings::accept() {
 }
 
 void DialogBasicSettings::on_core_settings_clicked() {
-    auto w = new QDialog(this);
-    w->setWindowTitle(software_core_name + " Core Options");
-    auto layout = new QGridLayout;
-    w->setLayout(layout);
-    //
-    auto line = -1;
-    MyLineEdit *core_box_clash_api;
-    MyLineEdit *core_box_clash_api_secret;
-    MyLineEdit *core_box_clash_listen_addr;
-    //
-    auto core_box_clash_listen_addr_l = new QLabel("Clash Api Listen Address");
-    core_box_clash_listen_addr = new MyLineEdit;
-    core_box_clash_listen_addr->setText(Configs::dataStore->core_box_clash_listen_addr);
-    layout->addWidget(core_box_clash_listen_addr_l, ++line, 0);
-    layout->addWidget(core_box_clash_listen_addr, line, 1);
-    //
-    auto core_box_clash_api_l = new QLabel("Clash API Listen Port");
-    core_box_clash_api = new MyLineEdit;
-    core_box_clash_api->setText(Configs::dataStore->core_box_clash_api > 0 ? QString::number(Configs::dataStore->core_box_clash_api) : "");
-    layout->addWidget(core_box_clash_api_l, ++line, 0);
-    layout->addWidget(core_box_clash_api, line, 1);
-    //
-    auto core_box_clash_api_secret_l = new QLabel("Clash API Secret");
-    core_box_clash_api_secret = new MyLineEdit;
-    core_box_clash_api_secret->setText(Configs::dataStore->core_box_clash_api_secret);
-    layout->addWidget(core_box_clash_api_secret_l, ++line, 0);
-    layout->addWidget(core_box_clash_api_secret, line, 1);
-    //
-    auto box = new QDialogButtonBox;
-    box->setOrientation(Qt::Horizontal);
-    box->setStandardButtons(QDialogButtonBox::Cancel | QDialogButtonBox::Ok);
-    connect(box, &QDialogButtonBox::accepted, w, [=,this] {
-        Configs::dataStore->core_box_clash_api = core_box_clash_api->text().toInt();
-        Configs::dataStore->core_box_clash_listen_addr = core_box_clash_listen_addr->text();
-        Configs::dataStore->core_box_clash_api_secret = core_box_clash_api_secret->text();
-        MW_dialog_message(Dialog_DialogBasicSettings, "UpdateDataStore");
-        w->accept();
-    });
-    connect(box, &QDialogButtonBox::rejected, w, &QDialog::reject);
-    layout->addWidget(box, ++line, 1);
-    //
-    ADD_ASTERISK(w)
-    w->exec();
-    w->deleteLater();
+    if(auto *existing=ui->groupBox_core->findChild<QWidget*>("fluxCoreApi")){
+        existing->setVisible(existing->isHidden());return;
+    }
+    auto *card=new QWidget(ui->groupBox_core);
+    card->setObjectName("fluxCoreApi");auto *fields=new QFormLayout(card);
+    auto field=[this,fields](QString title,QString value,QString id){
+        auto *edit=new QLineEdit(value);edit->setObjectName(id);fields->addRow(title,edit);
+        connect(edit,&QLineEdit::textEdited,this,[this]{setProperty("dirty",true);});
+        return edit;
+    };
+    auto *d=Configs::dataStore;
+    field("Адрес Clash API",d->core_box_clash_listen_addr,"fluxApiAddress");
+    auto *port=field("Порт",d->core_box_clash_api>0?QString::number(d->core_box_clash_api):QString(),"fluxApiPort");
+    port->setValidator(new QIntValidator(0,65535,port));
+    field("Секрет API",d->core_box_clash_api_secret,"fluxApiSecret")->setEchoMode(QLineEdit::Password);
+    ui->groupBox_core->layout()->addWidget(card);
+    card->show();
 }

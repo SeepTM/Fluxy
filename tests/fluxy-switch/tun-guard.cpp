@@ -98,6 +98,10 @@ int main(){
         for(int i=1;i<=9;++i){
             step=0;failAt=i;
             assert(guard.bindTun("test")!=0);
+            assert(!guard.failureStage().isEmpty());
+            if(i==2)assert(guard.failureStage().contains("WFP"));
+            if(i==4)assert(guard.failureStage().contains("подуровня"));
+            if(i>=5 && i<=8)assert(guard.failureStage().contains("client.exe"));
             assert(sessions.size()==1 && sessions.first()==initial && initial->live);
             for(auto &rule:initial->rules)assert(!rule.allowed);
         }

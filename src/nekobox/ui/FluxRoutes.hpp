@@ -48,6 +48,11 @@ inline Plan make(const QStringList &paths,QSettings &settings,bool sessionTunMod
  for(auto path:paths){bool ok=false;int id=settings.value(key(path),-1).toInt(&ok);p.ids[normalized(path)]=ok?id:-2;}
  p.index();return p;
 }
+inline Plan sharedServer(const QStringList &paths,QSettings &settings,bool tun){
+ Plan p=make({},settings,tun);
+ for(const auto &path:paths)p.ids[normalized(path)]=-1;
+ return p;
+}
 inline Plan active;
 inline std::mutex guard;
 inline void publish(const Plan &p){std::lock_guard lock(guard);active=p;}

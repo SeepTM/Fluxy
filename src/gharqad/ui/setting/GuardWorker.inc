@@ -46,7 +46,9 @@ int guardChannel(HANDLE input,HANDLE output,HANDLE errors,Guard &guard,Orphan or
                 if(armed)for(auto &p:paths)if(QFileInfo(p).isDir())folders<<p;
             }else if(armed&&op=="bind")result=guard.bindTun(msg["alias"].toString());
             else if(armed&&op=="seal")result=guard.seal();
-            auto line=QByteArray::number(msg["serial"].toInt())+' '+QByteArray::number(result)+'\n';
+            auto line=QByteArray::number(msg["serial"].toInt())+' '+QByteArray::number(result);
+            if(result)line+=' '+guard.failureStage().toUtf8().toBase64();
+            line+='\n';
             WriteFile(output,line.constData(),DWORD(line.size()),&n,nullptr);
         }
     }

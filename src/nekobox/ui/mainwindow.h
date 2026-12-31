@@ -217,6 +217,9 @@ public:
     void set_spmode_vpn(bool enable, bool save = true, bool requestAdmin = true);
 
     bool get_elevated_permissions(int reason = 3, void * pointer = nullptr);
+    int selectedAppProfile();
+    bool prepareAppMode();
+    bool deferGlobalMode(bool vpn);
 
     void show_log_impl(const QString &log);
 

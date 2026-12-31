@@ -26,6 +26,7 @@
 #include <QMenuBar>
 #include <QStackedWidget>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QEvent>
 #include <QFileInfo>
 #include <QFileIconProvider>
@@ -363,13 +364,17 @@ private:
         if(server_->direction()!=dir)server_->setDirection(dir);
     }
 };
+inline void navigate(QMainWindow *window,const QString &page);
+}
+#include <nekobox/ui/FluxWorkspace.hpp>
+namespace StudioDesign {
 inline void navigate(QMainWindow *window,const QString &page) {
     if(page=="stats"||page=="security"){
         if(auto *button=window->findChild<QPushButton*>(page=="stats"?"fluxStats":"fluxSecurity"))button->click();
         return;
     }
     auto *stack=window->findChild<QStackedWidget*>("studioPages");
-    if(!stack) return;
+    if(!stack||!leaveDetail(stack)) return;
     auto *home=stack->findChild<QWidget*>("studioDashboard");
     auto *work=stack->findChild<QWidget*>("studioWorkspace");
     auto *settings=stack->findChild<QWidget*>("studioSettings");
@@ -381,9 +386,9 @@ inline void navigate(QMainWindow *window,const QString &page) {
     if(window->property("fluxPage")!=page){Fluxy::fade(stack);window->setProperty("fluxPage",page);}
     if(auto *button=window->findChild<QPushButton*>("studioServerConnect"))button->setVisible(page=="servers");
     if(auto *b=window->findChild<QPushButton*>("fluxActions")){
-        b->setVisible(page=="servers"||page=="apps");b->setText(page=="servers"?"★ Выбор":"Наборы");
+        b->hide();b->setText(page=="servers"?"★ Выбор":"Наборы");
     }
-    if(auto *b=window->findChild<QPushButton*>("fluxStats"))b->setVisible(page=="apps");
+    if(auto *b=window->findChild<QPushButton*>("fluxStats"))b->hide();
     if(auto *routes=window->findChild<QWidget*>("studioRouteMenus"))routes->setVisible(page=="routes");
     if(auto *views=window->findChild<QFrame*>("studioLogViews"))views->setVisible(page=="logs");
     if(page=="home"){
@@ -408,7 +413,7 @@ inline void navigate(QMainWindow *window,const QString &page) {
         }
         if(title) title->setText(serverPage?QStringLiteral("Серверы"):page=="apps"?QStringLiteral("Приложения"):page=="routes"?QStringLiteral("Маршруты"):QStringLiteral("Журнал"));
         if(subtitle){
-            subtitle->show();
+            subtitle->setVisible(!serverPage&&page!="apps");
             subtitle->setText(serverPage?QStringLiteral("Добавьте подписку или выберите сервер для подключения."):
                 page=="apps"?QStringLiteral("Выберите программы для прокси. Для подключения нужны права администратора."):
                 page=="routes"?QStringLiteral("Задайте, какие адреса открывать напрямую, через прокси или блокировать."):
@@ -435,11 +440,16 @@ inline void syncAppSummary(QMainWindow *window,QWidget *panel) {
         if(auto *row=dynamic_cast<ApplicationRow*>(child))rows.append(row);
     const auto update=[summary,list,rows] {
         int folders=0;
-        for(int i=0;i<list->count();++i) if(list->item(i)->data(Qt::UserRole+1).toBool()) ++folders;
-        for(int i=0;i<rows.size();++i)rows.at(i)->bind(list->item(i));
-        summary->setVisible(list->count()==0||list->count()>3);
-        summary->setText(list->count()?QStringLiteral("+ ещё %1").arg(list->count()-3):QStringLiteral("Нет выбранных приложений"));
-        summary->setToolTip(QStringLiteral("%1 приложений · %2 папок").arg(list->count()-folders).arg(folders));
+        QList<QListWidgetItem*> enabled;
+        for(int i=0;i<list->count();++i){
+            auto *item=list->item(i);
+            if(item->data(Qt::UserRole+4).toBool())continue;
+            enabled<<item;if(item->data(Qt::UserRole+1).toBool())++folders;
+        }
+        for(int i=0;i<rows.size();++i)rows.at(i)->bind(enabled.value(i));
+        summary->setVisible(enabled.isEmpty()||enabled.size()>3);
+        summary->setText(enabled.size()?QStringLiteral("+ ещё %1").arg(enabled.size()-3):QStringLiteral("Нет выбранных приложений"));
+        summary->setToolTip(QStringLiteral("%1 приложений · %2 папок").arg(enabled.size()-folders).arg(folders));
     };
     QObject::connect(list->model(),&QAbstractItemModel::rowsInserted,summary,[update]{update();});
     QObject::connect(list->model(),&QAbstractItemModel::rowsRemoved,summary,[update]{update();});
@@ -499,8 +509,7 @@ inline bool applyMainWindow(QMainWindow *window) {
     addNav("servers",QStringLiteral("Серверы"));
     addNav("apps",QStringLiteral("Приложения"));
 #ifdef Q_OS_WIN
-    addNav("stats",QStringLiteral("Статистика"));
-    addNav("security",QStringLiteral("Безопасность"));
+    addNav("stats",QStringLiteral("Мониторинг"));
 #else
     addNav("routes",QStringLiteral("Маршруты"));
     addNav("logs",QStringLiteral("Журнал"));
@@ -676,25 +685,40 @@ inline bool applyMainWindow(QMainWindow *window) {
         for(auto name:names)if(auto *action=window->findChild<QAction*>(name))menu->addAction(action);
         button->setMenu(menu);return button;
     };
-    actions->addWidget(add);
+    add->setToolTip("Импортировать ссылку из буфера обмена");
     actions->addWidget(popup(QStringLiteral("Импорт"),{"menu_add_from_input","menu_add_from_clipboard","actionAdd_profile_from_File","menu_scan_qr"}));
     auto *subscriptions=popup(QStringLiteral("Подписки"),{"actionAdd_new_Group","menu_manage_groups"});
     subscriptions->menu()->setObjectName("studioSubscriptions");
     actions->addWidget(subscriptions);
     auto *changes=new QPushButton("Сводка",filters);changes->setObjectName("fluxChanges");changes->hide();actions->addWidget(changes);
     actions->addStretch();
-    filterLayout->addLayout(actions);
+    auto *moreServers=new QPushButton("•••",filters);
+    moreServers->setToolTip("Импорт, подписки, проверка и сортировка");
+    auto *menu=new QMenu(moreServers);moreServers->setMenu(menu);
+    for(int i=0;i<2;++i){
+        auto *b=qobject_cast<QPushButton*>(actions->itemAt(i)->widget());
+        b->hide();b->menu()->setTitle(b->text());menu->addMenu(b->menu());
+    }
+    auto *summaryAction=menu->addAction("Сводка подписок",changes,&QPushButton::click);
+    QObject::connect(menu,&QMenu::aboutToShow,menu,[summaryAction,changes]{summaryAction->setVisible(changes->isEnabled());});
+    delete actions;
     auto *tools=new QHBoxLayout();tools->setObjectName("studioServerTools");tools->setSpacing(7);
     search->setPlaceholderText(QStringLiteral("Имя или адрес"));search->setClearButtonEnabled(true);
     search->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-    tools->addWidget(search,1);
+    tools->addWidget(search,1);tools->addWidget(add);
     auto *star=new QPushButton("☆",filters);star->setObjectName("fluxStar");star->setFixedWidth(42);star->setAccessibleName("Избранное");tools->addWidget(star);
     auto *sort=new QPushButton("мс ↑",filters);sort->setObjectName("fluxLatency");sort->setToolTip("Сначала серверы с меньшей задержкой");tools->addWidget(sort);
     tools->addWidget(actionButton(filters,"Проверить","actionUrl_Test_Selected"));
     test->hide();
     auto *profiles=new QPushButton(QStringLiteral("Ещё"),filters);
     profiles->setMenu(window->findChild<QMenu*>("menu_profiles"));tools->addWidget(profiles);
-    filterLayout->addLayout(tools);work->addWidget(filters);
+    for(int i=2;i<tools->count();++i){
+        auto *b=qobject_cast<QPushButton*>(tools->itemAt(i)->widget());b->hide();
+        if(b->menu()){menu->addMenu(b->menu());continue;}
+        menu->addAction(b==star?"Избранное":b==sort?"По задержке":b->text(),b,&QPushButton::click);
+    }
+    menu->addAction("Выбор сервера",fluxActions,&QPushButton::click);
+    tools->addWidget(moreServers);filterLayout->addLayout(tools);work->addWidget(filters);
 
     // Keep the original tabs and their signal handlers. The journal only exposes
     // its three views here. Apps and routes have dedicated sidebar entries.
@@ -735,17 +759,22 @@ inline bool applyMainWindow(QMainWindow *window) {
     auto *more=new QPushButton(QStringLiteral("Все меню"),settings);
     auto *allMenus=new QMenu(more);for(auto *action:window->menuBar()->actions()) allMenus->addAction(action);more->setMenu(allMenus);
     settingsHeading->addWidget(more);settingsLayout->addLayout(settingsHeading);
-    auto *quick=new QGridLayout();quick->setSpacing(9);
-    auto option=[&](int row,int column,const QString &caption,const char *name,int icon){
-        auto *button=actionButton(settings,caption,name);
-        button->setProperty("fluxGlyph",icon);button->setIcon(toolbarIcon(icon));button->setIconSize(QSize(26,26));button->setObjectName("studioOption");
-        quick->addWidget(button,row,column);
+    auto *advancedMode=new QCheckBox("Расширенный режим",settings);
+    advancedMode->setObjectName("fluxAdvanced");
+    advancedMode->setToolTip("Показать параметры ядра, TUN, портов и маршрутизации");
+    settingsHeading->insertWidget(1,advancedMode);more->hide();
+    auto *lookup=new QLineEdit;lookup->setObjectName("fluxLookup");lookup->setPlaceholderText("Найти настройку");lookup->setClearButtonEnabled(true);
+    settingsLayout->addWidget(lookup);
+    auto *quick=new QGridLayout();quick->setSpacing(12);settingsLayout->addLayout(quick);
+    auto tile=[&](QString caption,QString hint,int icon,auto open,bool expert=false){
+        auto *b=new QPushButton(caption,settings);b->setIcon(toolbarIcon(icon));b->setIconSize(QSize(26,26));
+        b->setObjectName("studioOption");b->setProperty("fluxGlyph",icon);b->setMinimumHeight(74);
+        b->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Minimum);
+        b->setProperty("expert",expert);b->setToolTip(hint);b->setAccessibleDescription(hint);
+        b->setStyleSheet("QPushButton {text-align:left;padding:12px 14px;min-height:44px;max-height:62px;border-radius:13px;}");
+        quick->addWidget(b,quick->count()/2,quick->count()%2);
+        QObject::connect(b,&QPushButton::clicked,window,open);
     };
-    option(0,0,QStringLiteral("Основные"),"menu_basic_settings",2);
-    option(0,1,QStringLiteral("TUN"),"menu_vpn_settings",3);
-    option(1,0,QStringLiteral("Горячие клавиши"),"menu_hotkey_settings",0);
-    option(1,1,QStringLiteral("О программе"),"menu_about",4);
-    settingsLayout->addLayout(quick);
 #ifdef Q_OS_WIN
     auto *startup=new QCheckBox(QStringLiteral("Запускать Fluxy при входе в Windows"),settings);
     auto *behaviour=frame("fluxOptionCard",settings);auto *launchLayout=new QVBoxLayout(behaviour);
@@ -753,10 +782,16 @@ inline bool applyMainWindow(QMainWindow *window) {
     launchLayout->addWidget(label("studioSection",QStringLiteral("Запуск и окно"),behaviour));
     settingsLayout->addWidget(behaviour);
     startup->setObjectName("studioLogin");launchLayout->addWidget(startup);
-    auto *automatic=new QCheckBox(QStringLiteral("Подключать приложения при запуске Fluxy"),settings);
+    auto *automatic=new QCheckBox(QStringLiteral("Подключать приложения при входе в Windows"),settings);
     automatic->setObjectName("studioAutoApps");
     automatic->setToolTip(QStringLiteral("При включении выберите сервер. Windows может запросить права администратора."));
     launchLayout->addWidget(automatic);
+    auto *loginServer=new QComboBox;loginServer->setObjectName("fluxLoginServer");
+    loginServer->setToolTip("Сервер для приложений после входа в Windows");
+    loginServer->setMinimumContentsLength(18);loginServer->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    launchLayout->addWidget(loginServer);loginServer->hide();
+    auto *loginNote=label("studioHelp","Для автоподключения включите запуск при входе в Windows. При обычном открытии режимы выключены.",behaviour);
+    loginNote->setWordWrap(true);launchLayout->addWidget(loginNote);
     auto *quiet=new QCheckBox("Запускать в трее без открытия окна",settings);quiet->setObjectName("fluxQuiet");launchLayout->addWidget(quiet);
     auto *minimize=new QCheckBox("При сворачивании убирать окно в трей",settings);minimize->setObjectName("fluxMinimize");launchLayout->addWidget(minimize);
     auto *diagnose=new QPushButton("Проверить подключение и подготовить отчёт",settings);diagnose->setObjectName("fluxDiagnose");
@@ -801,12 +836,68 @@ inline bool applyMainWindow(QMainWindow *window) {
         details->addWidget(metric);
     }
     settingsLayout->addWidget(network);settingsLayout->addStretch();
+    #ifdef Q_OS_WIN
+    auto showCategory=[=](QWidget *card,QString title){
+        for(auto *c:QList<QWidget*>{settingsCard,behaviour,network,diagnose})c->setVisible(c==card);
+        for(int i=0;i<quick->count();++i)quick->itemAt(i)->widget()->hide();
+        lookup->hide();advancedMode->hide();more->hide();
+        settingsHeading->itemAt(0)->widget()->setProperty("text",title);
+        settingsPage->verticalScrollBar()->setValue(0);Fluxy::fade(settings);
+    };
+    auto *back=new QPushButton("‹  Назад");back->hide();settingsHeading->addWidget(back);
+    auto group=[=](QWidget *card,QString title){
+        showCategory(card,title);back->show();
+    };
+    tile("Основные","Запуск, автоподключение, поведение окна и трей",2,[=]{group(behaviour,"Основные");});
+    auto section=[=](int n){extras->setProperty("section",n);extras->click();};
+    tile("Подключение","Сервер, резерв, восстановление и триггеры",3,[=]{section(3);});
+    tile("Приложения","App TUN, WinDivert, UDP и сочетание клавиш",1,[=]{section(4);});
+    tile("Мониторинг и защита","Статистика, исключения, безопасность и DNS",3,[=]{navigate(window,"stats");});
+    tile("Внешний вид","Цвет, тема, эффекты и анимации",2,[=]{section(0);});
+    tile("Интерфейс","Персонаж, питомцы, акцент Windows",4,[=]{group(settingsCard,"Интерфейс");});
+    tile("Обслуживание","Обновления, диагностика и резервные копии",0,[=]{extraTools->click();});
+    tile("О программе","Версия и сведения о Fluxy",4,[=]{window->findChild<QAction*>("menu_about")->trigger();});
+    tile("Наборы программ","Сохранённые списки приложений",1,[=]{section(2);},true);
+    tile("Состояние сети","System DNS, скорость, входящие подключения",3,[=]{group(network,"Состояние сети");},true);
+    auto actionTile=[&](QString title,QString hint,const char *id){
+        if(auto *action=window->findChild<QAction*>(id))tile(title,hint,0,[action]{action->trigger();},true);
+    };
+    actionTile("Системные параметры","Язык, ядро, порты, прокси и подписки","menu_basic_settings");
+    actionTile("Общий TUN","MTU, IPv6 и адаптер","menu_vpn_settings");
+    actionTile("Горячие клавиши","Сочетания клавиш","menu_hotkey_settings");
+    tile("Маршрутизация","Правила и профили маршрутов",3,[=]{navigate(window,"routes");},true);
+    tile("Журнал","События, логи и соединения",0,[=]{navigate(window,"logs");},true);
+    auto *noMatch=new QLabel("Ничего не найдено. Попробуйте другое слово или включите расширенный режим.");
+    noMatch->setWordWrap(true);settingsLayout->insertWidget(3,noMatch);
+    auto reset=[=]{
+        for(auto *c:QList<QWidget*>{settingsCard,behaviour,network,diagnose,back,extras,extraTools})c->hide();
+        lookup->show();advancedMode->show();more->setVisible(advancedMode->isChecked());
+        classic->setVisible(advancedMode->isChecked());
+        for(int i=0;i<links->count();++i)links->itemAt(i)->widget()->setVisible(advancedMode->isChecked());
+        settingsHeading->itemAt(0)->widget()->setProperty("text","Настройки");
+        int pos=0;QList<QPushButton*> tiles;
+        while(quick->count()){auto *item=quick->takeAt(0);tiles<<qobject_cast<QPushButton*>(item->widget());delete item;}
+        for(auto *b:tiles){
+            bool visible=(!b->property("expert").toBool()||advancedMode->isChecked())&&
+                (b->text()+" "+b->toolTip()).contains(lookup->text().trimmed(),Qt::CaseInsensitive);
+            b->setVisible(visible);quick->addWidget(b,pos/2,pos%2);if(visible)++pos;
+        }
+        noMatch->setVisible(!pos);
+    };
+    QObject::connect(advancedMode,&QCheckBox::toggled,settings,reset);
+    QObject::connect(lookup,&QLineEdit::textChanged,settings,reset);
+    QObject::connect(back,&QPushButton::clicked,settings,reset);
+    QObject::connect(stack,&QStackedWidget::currentChanged,settings,[=]{if(stack->currentWidget()==settingsPage)reset();});
+    reset();
+    #else
+    settingsLayout->addWidget(actionButton(settings,"Основные","menu_basic_settings"));
+    #endif
     stack->addWidget(settingsPage);
 
     if(auto *table=central->findChild<QTableView*>("proxyListTable")){table->setAlternatingRowColors(true);table->setShowGrid(false);table->verticalHeader()->setDefaultSectionSize(34);}
     if(auto *connections=central->findChild<QTableView*>("connections")){connections->setAlternatingRowColors(true);connections->setShowGrid(false);connections->verticalHeader()->setDefaultSectionSize(30);}
     window->setMinimumSize(680,500);
-    QSize defaultSize(1080,610);
+    QSize defaultSize(1160,720);
     if(auto *screen=QGuiApplication::primaryScreen())defaultSize=defaultSize.boundedTo(screen->availableGeometry().size());
     window->resize(defaultSize);
     setProfileState(window,false);navigate(window,"home");

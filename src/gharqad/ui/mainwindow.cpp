@@ -80,6 +80,8 @@
 #include <nekobox/sys/windows/WinCommander.hpp>
 #include <nekobox/sys/windows/WinVersion.h>
 #include <windows.h>
+#include <nekobox/sys/windows/guihelper.h>
+#include <nekobox/ui/setting/AppTunLaunch.hpp>
 #else
 #ifdef Q_OS_UNIX
 #include <QDBusInterface>
@@ -578,6 +580,39 @@ SpinnerDialog::SpinnerDialog(MainWindow *window) {
   resize(300, 200);
 }
 
+int MainWindow::selectedAppProfile(){
+    return get_now_selected_list().value(0,-1);
+}
+
+bool MainWindow::prepareAppMode(){
+    auto *d=Configs::dataStore;
+    if(d->system_dns_set&&!set_system_dns(false))return false;
+    ui->system_dns->setChecked(false);
+    if(d->spmode_system_proxy&&set_spmode_system_proxy(false))return false;
+    if(d->spmode_vpn)set_spmode_vpn(false,true,false);
+    refresh_status();
+    return !d->spmode_vpn&&!d->spmode_system_proxy&&!d->system_dns_set;
+}
+bool MainWindow::deferGlobalMode(bool vpn){
+#ifdef Q_OS_WIN
+    if(!appProxyPanel||(!appProxyPanel->busy()&&!appProxyPanel->recovering()))return false;
+    if(property("fluxSwitchingMode").toBool())return true;
+    setProperty("fluxSwitchingMode",true);
+    appProxyPanel->requestStop();
+    auto *wait=new QTimer(this);
+    connect(wait,&QTimer::timeout,this,[this,vpn,wait,ticks=0]()mutable{
+        auto *d=Configs::dataStore;
+        bool ready=!appProxyPanel->busy()&&!appProxyPanel->recovering()&&!d->app_proxy_mode&&d->started_id<0;
+        if(!ready&&!d->prepare_exit&&++ticks<100)return;
+        wait->stop();wait->deleteLater();setProperty("fluxSwitchingMode",false);
+        if(d->prepare_exit)return;
+        if(!ready){refresh_status();Fluxy::toast(this,tr("Не удалось завершить предыдущий режим."));return;}
+        if(vpn)set_spmode_vpn(true);else set_spmode_system_proxy(true);
+    });
+    wait->start(100);refresh_status();return true;
+#endif
+    return false;
+}
 void MainWindow::on_start_stop_button_clicked(){
     setProperty("studioStartupHandled",true);
 #ifdef Q_OS_WIN
@@ -891,6 +926,16 @@ MainWindow::MainWindow(QWidget *parent)
   // Setup misc UI
   ui->setupUi(this);
   StudioDesign::applyMainWindow(this);
+#ifdef Q_OS_WIN
+  auto startup=Fluxy::startupMode(Configs::dataStore->argv,AutoRun_IsEnabled(),
+      Configs::windowSettings->settings().value("showybox/appStartupProfile",-1).toInt());
+  setProperty("fluxLoginLaunch",startup!=Fluxy::StartupMode::Idle);
+  if(startup!=Fluxy::StartupMode::Restore)Configs::dataStore->system_dns_set=false;
+  if(auto *advanced=findChild<QCheckBox*>("fluxAdvanced")){
+    advanced->setChecked(Configs::windowSettings->settings().value("flux/advanced",false).toBool());
+    connect(advanced,&QCheckBox::toggled,this,[](bool on){Configs::windowSettings->settings().setValue("flux/advanced",on);});
+  }
+#endif
   auto prefs=Configs::windowSettings->settings();
   Fluxy::loadPets(prefs);
   qApp->setProperty("fluxMotion",prefs.value("flux/motion",2));
@@ -1076,7 +1121,7 @@ MainWindow::MainWindow(QWidget *parent)
   layout->addWidget(searchButton);
   layout->addWidget(filterButton);
 
-  if(tools) tools->insertWidget(0,corner);
+  if(tools) corner->hide();
   else ui->tabWidget->setCornerWidget(corner);
   connect(filterButton, &QPushButton::clicked, this, &MainWindow::on_menu_toggle_filter_triggered);
   connect(searchButton, &QPushButton::clicked, this, &MainWindow::on_menu_toggle_searchbox_triggered);
@@ -1170,7 +1215,12 @@ MainWindow::MainWindow(QWidget *parent)
         qDebug() << "Core file located at " << core_path;
 #endif
         // Remember last started
-        if (Configs::windowSettings->remember_last_profile &&
+        if (
+#ifdef Q_OS_WIN
+            Fluxy::startupMode(Configs::dataStore->argv,AutoRun_IsEnabled(),
+                Configs::windowSettings->settings().value("showybox/appStartupProfile",-1).toInt())==Fluxy::StartupMode::Restore &&
+#endif
+            Configs::windowSettings->remember_last_profile &&
             Configs::dataStore->remember_id >= 0) {
           core_process->start_profile_when_core_is_up =
               Configs::dataStore->remember_id;
@@ -1273,7 +1323,7 @@ MainWindow::MainWindow(QWidget *parent)
     auto *changes=findChild<QPushButton*>("fluxChanges");
     auto refreshSummary=[changes]{
       auto g=Configs::profileManager->CurrentGroup();
-      changes->setVisible(g&&g->is_subscription);
+      changes->setEnabled(g&&g->is_subscription);
     };
     connect(ui->tabWidget,&QTabWidget::currentChanged,changes,[changes,refreshSummary]{QTimer::singleShot(0,changes,refreshSummary);});
     connect(Subscription::groupUpdater,&Subscription::GroupUpdater::asyncUpdateCallback,changes,refreshSummary,Qt::QueuedConnection);
@@ -1533,38 +1583,45 @@ skip_updater_hide:
     connect(ui->actionStart_with_system,&QAction::toggled,login,&QCheckBox::setChecked);
   }
   if(auto *automatic=findChild<QCheckBox*>("studioAutoApps")){
-    automatic->setChecked(Configs::windowSettings->settings().value("showybox/appStartupProfile",-1).toInt()>=0);
-    connect(automatic,&QCheckBox::clicked,this,[this,automatic](bool enabled){
-      automatic->setChecked(!enabled);
+    auto *servers=findChild<QComboBox*>("fluxLoginServer");
+    auto fill=[this,servers,automatic]{
+      const int saved=Configs::windowSettings->settings().value("showybox/appStartupProfile",-1).toInt();
+      QSignalBlocker block(servers);
+      servers->clear();
+      servers->addItem("Выберите сервер",-1);
+      for(const auto &[gid,group]:Configs::profileManager->groups){
+        if(!group||group->archive)continue;
+        for(int id:group->profiles){
+          auto p=Configs::profileManager->GetProfile(id);
+          if(p&&!p->chain_link)servers->addItem(group->name+" / "+p->DisplayName(),id);
+        }
+      }
+      servers->setCurrentIndex(qMax(0,servers->findData(saved)));
+      automatic->setChecked(saved>=0);
+      servers->setVisible(saved>=0);
+    };
+    auto store=[this,servers,automatic,fill](int id){
       CHECK_SETTINGS_ACCESS_W
-      int id=-1;
-      if(enabled){
-        QStringList labels;QList<int> ids;
-        for(const auto &[gid,group]:Configs::profileManager->groups){
-          if(!group || group->archive)continue;
-          for(int pid:group->profiles){
-            auto profile=Configs::profileManager->GetProfile(pid);
-            if(!profile || profile->chain_link)continue;
-            labels<<QStringLiteral("%1 / %2  [№%3]").arg(group->name,profile->DisplayName()).arg(pid);
-            ids<<pid;
-          }
-        }
-        if(ids.isEmpty() || !appProxyPanel->hasSelection()){
-          QMessageBox::information(this,tr("Автоподключение"),tr("Добавьте сервер и выберите хотя бы одно приложение или папку."));return;
-        }
-        bool ok=false;
-        const auto choice=QInputDialog::getItem(this,tr("Автоподключение приложений"),
-          tr("Сервер для выбранных приложений при запуске Fluxy.\nWindows может запросить права администратора.\nTUN, системный прокси и System DNS должны быть выключены."),
-          labels,qMax(0,int(ids.indexOf(Configs::dataStore->started_id))),false,&ok);
-        if(!ok || !labels.contains(choice))return;
-        id=ids.at(labels.indexOf(choice));
+      if(id>=0&&!appProxyPanel->hasSelection()){
+        Fluxy::toast(this,tr("Выберите хотя бы одно приложение."));fill();return;
       }
       auto preferences=Configs::windowSettings->settings();
       preferences.setValue("showybox/appStartupProfile",id);preferences.sync();
-      if(preferences.status()!=QSettings::NoError){QMessageBox::warning(this,tr("Автоподключение"),tr("Не удалось сохранить настройку."));return;}
-      automatic->setChecked(enabled);
+      if(preferences.status()!=QSettings::NoError){Fluxy::toast(this,tr("Не удалось сохранить настройку."));fill();return;}
+      automatic->setChecked(id>=0);servers->setVisible(id>=0);
       setProperty("studioStartupHandled",true);
+    };
+    connect(automatic,&QCheckBox::clicked,this,[this,fill,servers,automatic,store](bool enabled){
+      if(!enabled){store(-1);return;}
+      fill();
+      if(servers->count()<2){Fluxy::toast(this,tr("Сначала добавьте сервер."));return;}
+      int row=servers->findData(selectedAppProfile());
+      servers->setCurrentIndex(row>0?row:1);store(servers->currentData().toInt());
     });
+    connect(servers,&QComboBox::activated,this,[store,servers]{store(servers->currentData().toInt());});
+    connect(ui->tabWidget,&QTabWidget::currentChanged,this,[fill,automatic]{if(automatic->isVisible())fill();});
+    for(auto *b:findChildren<QPushButton*>("studioOption"))if(b->text()=="Основные")connect(b,&QPushButton::clicked,this,fill);
+    automatic->setChecked(Configs::windowSettings->settings().value("showybox/appStartupProfile",-1).toInt()>=0);
   }
 #endif
 /*
@@ -2275,6 +2332,7 @@ skip_updater_hide:
           tableModel->refresh();
       });
   set_searchBox();
+  StudioDesign::serverCards(ui->proxyListTable);
   if(auto *star=findChild<QPushButton*>("fluxStar")){
     star->setToolTip("Добавить выбранные серверы в избранное или убрать их");
     connect(star,&QPushButton::clicked,this,[this]{
@@ -2304,6 +2362,10 @@ skip_updater_hide:
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+  if(auto *stack=findChild<QStackedWidget*>("studioPages");stack&&stack->currentWidget()&&stack->currentWidget()->objectName()=="fluxDetail"){
+    StudioDesign::navigate(this,"settings");
+    if(stack->currentWidget()->objectName()=="fluxDetail"){event->ignore();return;}
+  }
   if (tray->isVisible()) {
     hide();
     event->ignore();
@@ -2503,7 +2565,8 @@ void MainWindow::show_group(int gid) {
 }
 
 void MainWindow::refresh_table_columns(){
-    // Make headers resizable on proxy list table
+    if(findChild<QWidget*>("studioServerFilters")){StudioDesign::serverCards(ui->proxyListTable);return;}
+  // Make headers resizable on proxy list table
     QHeaderView *header = ui->proxyListTable->horizontalHeader();
     header->setSectionsMovable(true); // Allow moving sections
     if (Configs::tableSettings.manually_column_width) {
@@ -2727,10 +2790,15 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
 #endif
       bool restoreModes = true;
 #ifdef Q_OS_WIN
-      restoreModes = !Configs::dataStore->app_proxy_mode && !(appProxyPanel && appProxyPanel->recovering());
+      const bool firstReady=!property("studioStartupHandled").toBool();
+      const bool login=firstReady&&property("fluxLoginLaunch").toBool()&&!property("studioStartupCancelled").toBool();
+      bool valid=false;
+      const auto autoProfile=Configs::windowSettings->settings().value("showybox/appStartupProfile",-1).toInt(&valid);
+      restoreModes = ((!firstReady && (Configs::dataStore->spmode_vpn||Configs::dataStore->spmode_system_proxy)) || (login && autoProfile<0) || Configs::dataStore->flag_restart_tun_on || Configs::dataStore->flag_dns_set)
+          && !Configs::dataStore->app_proxy_mode && !(appProxyPanel && appProxyPanel->recovering());
 #endif
       if (restoreModes) {
-        if (Configs::dataStore->remember_spmode.contains("system_proxy"))
+        if (Configs::dataStore->remember_spmode.contains("system_proxy") && !Configs::dataStore->remember_spmode.contains("vpn"))
           set_spmode_system_proxy(true, false);
         if (Configs::dataStore->remember_spmode.contains("vpn") ||
             Configs::dataStore->flag_restart_tun_on)
@@ -2738,15 +2806,12 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
         if (Configs::dataStore->flag_dns_set) set_system_dns(true);
       }
 #ifdef Q_OS_WIN
-      bool valid=false;
-      const auto autoProfile=Configs::windowSettings->settings().value("showybox/appStartupProfile",-1).toInt(&valid);
-      const bool firstReady=!property("studioStartupHandled").toBool();
       setProperty("studioStartupHandled",true);
       setProperty("studioCoreReady",true);
       if(appProxyPanel)appProxyPanel->coreReady();
       if(property("studioStartupCancelled").toBool()){
         setProperty("studioStartupCancelled",false);
-      }else if(valid && autoProfile>=0 && firstReady){
+      }else if(valid && autoProfile>=0 && login){
         if(appProxyPanel)appProxyPanel->startConfigured(autoProfile);
         else QTimer::singleShot(0,this,[this,autoProfile]{
             if(appProxyPanel&&!property("studioStartupCancelled").toBool())appProxyPanel->startConfigured(autoProfile);
@@ -2781,13 +2846,15 @@ qDebug() << "NeedChoosePort caused" << info.contains("NeedChoosePort");
   dialog->show();
 
 void MainWindow::on_menu_basic_settings_triggered() {
-  USE_DIALOG(DialogBasicSettings)
+  CHECK_SETTINGS_ACCESS_W
+  auto *dialog=new DialogBasicSettings(this);
+  StudioDesign::embedEditor(this,dialog,"Системные параметры");
   connect(dialog,&QDialog::finished,this,[this]{if(auto *box=findChild<QCheckBox*>("fluxQuiet"))box->setChecked(Configs::windowSettings->auto_hide);});
 }
 
 void MainWindow::on_menu_information_triggered() { USE_DIALOG(InfoDialog) }
 
-void MainWindow::on_menu_about_triggered() { USE_DIALOG(AboutDialog) }
+void MainWindow::on_menu_about_triggered() { StudioDesign::embedEditor(this,new AboutDialog(this),"О программе",false); }
 
 void MainWindow::on_menu_manage_groups_triggered() {
   USE_DIALOG(DialogManageGroups)
@@ -2798,19 +2865,15 @@ void MainWindow::on_menu_routing_settings_triggered() {
 }
 
 void MainWindow::on_menu_vpn_settings_triggered() {
-  USE_DIALOG(DialogVPNSettings)
+  CHECK_SETTINGS_ACCESS_W
+  StudioDesign::embedEditor(this,new DialogVPNSettings(this),"Общий TUN");
 }
 
 void MainWindow::on_menu_hotkey_settings_triggered() {
-  if (dialog_is_using)
-    return;
-  dialog_is_using = true;
-  auto dialog = new DialogHotkey(this, getActionsForShortcut());
-  connect(dialog, &QDialog::finished, this, [=, this] {
-    dialog->deleteLater();
-    dialog_is_using = false;
-  });
-  dialog->show();
+  CHECK_SETTINGS_ACCESS_W
+  auto *editor=new DialogHotkey(this,getActionsForShortcut());
+  StudioDesign::embedEditor(this,editor,"Горячие клавиши");
+  connect(editor,&QObject::destroyed,this,[this]{if(!Configs::dataStore->prepare_exit)RegisterHotkey(false);});
 }
 
 void MainWindow::on_commitDataRequest() {
@@ -2974,6 +3037,7 @@ void MainWindow::on_menu_exit_triggered(bool faster){
   }
   CHECK_ACTION_ACCESS_R
   if (exit_in_progress) return;
+  if(auto *stack=findChild<QStackedWidget*>("studioPages");stack&&!StudioDesign::leaveDetail(stack))return;
   exit_in_progress = true;
 
   auto overlay = std::make_shared<ShutdownOverlay>(nullptr, true); 
@@ -3078,6 +3142,9 @@ bool MainWindow::get_elevated_permissions(int reason, void *pointer) {
 }
 
 bool MainWindow::get_elevated_permissions_future(int reason, void *pointer) {
+#ifdef Q_OS_WIN
+  if (Windows_IsInAdmin()) return true;
+#endif
   if (Configs::dataStore->disable_privilege_req) {
     MW_show_log(
         tr("User opted for no privilege req, some features may not work"));
@@ -3165,7 +3232,8 @@ skip_start_elevate_process:
 
 void MainWindow::set_spmode_vpn(bool enable, bool save, bool requestAdmin) {
 #ifdef Q_OS_WIN
-  if (enable && Configs::dataStore->app_proxy_mode) { QMessageBox::warning(this,tr("Прокси приложений"),tr("Сначала отключи прокси приложений.")); refresh_status(); return; }
+  if(enable&&deferGlobalMode(true))return;
+  if(enable&&Configs::dataStore->spmode_system_proxy&&set_spmode_system_proxy(false))return;
 #endif
   if (enable == Configs::dataStore->spmode_vpn)
     return;

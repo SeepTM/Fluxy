@@ -64,8 +64,7 @@ struct History {
    append("events",{time(),session.isValid()?session.elapsed()/1000:0,reason.section('\n',0,0).left(200)});session.invalidate();delta.invalidate();save();
  }
  void display(QWidget*parent){
-   QDialog dialog(parent);dialog.setWindowTitle("Fluxy · Статистика приложений");dialog.resize(625,435);
-   auto *layout=new QVBoxLayout(&dialog);auto *period=new QComboBox;period->addItems({"Сегодня","7 дней","30 дней"});layout->addWidget(period);
+   auto *layout=new QVBoxLayout(parent);auto *period=new QComboBox;period->addItems({"Сегодня","7 дней","30 дней"});layout->addWidget(period);
    auto *duration=new QLabel;layout->addWidget(duration);auto *tabs=new QTabWidget;layout->addWidget(tabs);
    auto table=[&](QString title,QStringList labels){
      auto *t=new QTableWidget(0,labels.size());t->setHorizontalHeaderLabels(labels);t->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -76,7 +75,7 @@ struct History {
    auto *latency=table("Задержка",{"Дата и время","Сервер","Тест"});
    auto *events=table("Отключения",{"Дата и время","Секунды","Причина"});
    auto *help=new QLabel("Учитываются переданные данные TCP/UDP без заголовков. Скорость усреднена за интервал до минуты. Задержка берётся из тестов сервера. Подробности при наведении.");help->setWordWrap(true);layout->addWidget(help);
-   auto refresh=[&]{
+   auto refresh=[=,this]{
      for(auto*t:{apps,speed,latency,events})t->setRowCount(0);
      auto add=[](QTableWidget*t,QStringList cols){
        int n=t->rowCount();t->insertRow(n);int c=0;
@@ -102,10 +101,10 @@ struct History {
      }
      for(auto k:sums.keys()){add(apps,{QFileInfo(k).fileName(),size(sums[k].first),size(sums[k].second)});apps->item(apps->rowCount()-1,0)->setToolTip(k);}
    };
-   auto clock=[&]{duration->setText(session.isValid()?QString("Подключено • %1 ч %2 мин %3 с").arg(session.elapsed()/3600000).arg(session.elapsed()/60000%60).arg(session.elapsed()/1000%60):QString("Нет активного подключения"));};
-   QTimer timer;QObject::connect(&timer,&QTimer::timeout,&dialog,clock);timer.start(1000);
-   QTimer live;QObject::connect(&live,&QTimer::timeout,&dialog,[&]{if(tabs->currentWidget()==apps&&session.isValid())refresh();});live.start(5000);
-   QObject::connect(period,&QComboBox::currentIndexChanged,&dialog,refresh);refresh();clock();dialog.exec();
+   auto clock=[=,this]{duration->setText(session.isValid()?QString("Подключено • %1 ч %2 мин %3 с").arg(session.elapsed()/3600000).arg(session.elapsed()/60000%60).arg(session.elapsed()/1000%60):QString("Нет активного подключения"));};
+   auto *timer=new QTimer(parent);QObject::connect(timer,&QTimer::timeout,parent,clock);timer->start(1000);
+   auto *live=new QTimer(parent);QObject::connect(live,&QTimer::timeout,parent,[=,this]{if(parent->isVisible()&&tabs->currentWidget()==apps&&session.isValid())refresh();});live->start(5000);
+   QObject::connect(period,&QComboBox::currentIndexChanged,parent,refresh);refresh();clock();
  }
 };
 }

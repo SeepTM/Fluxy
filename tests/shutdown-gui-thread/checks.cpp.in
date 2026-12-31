@@ -1,5 +1,8 @@
 #include <QApplication>
 #include <QMainWindow>
+#include <QStackedWidget>
+// Editing is exercised separately by studio_layout_qa.
+namespace StudioDesign {inline bool leaveDetail(QStackedWidget*){return true;}}
 #include <QPointer>
 #include <QThread>
 #include <QTimer>
